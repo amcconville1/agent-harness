@@ -1,0 +1,231 @@
+"""Load and validate a project's `harness.toml`."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import tomllib
+
+
+DEFAULT_CONFIG_NAME = "harness.toml"
+
+
+@dataclass(frozen=True)
+class RunnerSpec:
+    name: str
+    kind: str  # "gemini" | "claude" | "codex" | "cursor" | "shell"
+    command: str
+    args: tuple[str, ...] = ()
+    env_drop: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TierTarget:
+    runner: str
+    model: str
+
+
+@dataclass(frozen=True)
+class CheckSpec:
+    name: str
+    command: str
+    cwd: str = "."
+    timeout_s: int = 300
+    gpu: bool = False
+    continue_on_fail: bool = False
+
+
+@dataclass(frozen=True)
+class HarnessConfig:
+    root: Path
+    project_name: str
+    focus_branch: str = "main"
+    worktree_dir: Path = field(default_factory=lambda: Path("../.worktrees"))
+    tasks_dir: str = "tasks"
+    state_dir: str = ".harness"
+    docs: tuple[str, ...] = ("AGENTS.md",)
+    protected: tuple[str, ...] = ("harness.toml", "AGENTS.md")
+    checks: tuple[CheckSpec, ...] = ()
+    runners: dict[str, RunnerSpec] = field(default_factory=dict)
+    tiers: dict[str, TierTarget] = field(default_factory=dict)
+    review_max_rounds: int = 3
+    review_require_different: bool = True
+    ticket_rules: str = ""
+    require_ticket_review: bool = False
+    build_max_attempts: int = 3
+    concurrency: int = 2
+    gpu_checks_enabled: bool = False
+    loop_env: dict[str, str] = field(default_factory=dict)
+    board_port: int = 8765
+    extensions: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def tasks_path(self) -> Path:
+        return self.root / self.tasks_dir
+
+    @property
+    def state_path(self) -> Path:
+        return self.root / self.state_dir
+
+    @property
+    def artifacts_path(self) -> Path:
+        return self.state_path / "artifacts"
+
+    @property
+    def resolved_worktree_dir(self) -> Path:
+        if self.worktree_dir.is_absolute():
+            return self.worktree_dir
+        return (self.root / self.worktree_dir).resolve()
+
+
+DEFAULT_RUNNERS: dict[str, RunnerSpec] = {
+    "gemini": RunnerSpec("gemini", "gemini", "gemini"),
+    "claude": RunnerSpec("claude", "claude", "claude"),
+    "codex": RunnerSpec("codex", "codex", "codex"),
+    "cursor": RunnerSpec("cursor", "cursor", "agent"),
+}
+
+
+class ConfigError(ValueError):
+    """Raised when harness.toml is missing or malformed."""
+
+
+def find_project_root(start: Path | None = None) -> Path:
+    cur = (start or Path.cwd()).resolve()
+    for candidate in (cur, *cur.parents):
+        if (candidate / DEFAULT_CONFIG_NAME).is_file():
+            return candidate
+    raise ConfigError(f"No {DEFAULT_CONFIG_NAME} found from {cur} upward. Run `harness init`.")
+
+
+def load_config(root: Path | None = None) -> HarnessConfig:
+    project_root = root.resolve() if root else find_project_root()
+    cfg_path = project_root / DEFAULT_CONFIG_NAME
+    if not cfg_path.is_file():
+        raise ConfigError(f"Missing {cfg_path}. Run `harness init` to create one.")
+    try:
+        raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"Invalid TOML in {cfg_path}: {exc}") from exc
+
+    proj = raw.get("project", {})
+    if not isinstance(proj, dict) or not proj.get("name"):
+        raise ConfigError(f"{cfg_path}: [project].name is required")
+
+    runners = dict(DEFAULT_RUNNERS)
+    for name, spec in raw.get("runners", {}).items():
+        if not isinstance(spec, dict):
+            raise ConfigError(f"[runners.{name}] must be a table")
+        kind = str(spec.get("kind", name))
+        if kind not in ("gemini", "claude", "codex", "cursor", "shell"):
+            raise ConfigError(f"[runners.{name}].kind={kind!r} not in gemini|claude|codex|cursor|shell")
+        cmd = str(spec.get("command", name))
+        args = tuple(str(a) for a in spec.get("args", []))
+        env_drop = tuple(str(e) for e in spec.get("env_drop", []))
+        runners[name] = RunnerSpec(name=name, kind=kind, command=cmd, args=args, env_drop=env_drop)
+
+    tiers: dict[str, TierTarget] = {}
+    for tier_name, spec in raw.get("tiers", {}).items():
+        if not isinstance(spec, dict) or not spec.get("runner") or not spec.get("model"):
+            raise ConfigError(f"[tiers.{tier_name}] requires `runner` and `model`")
+        runner_name = str(spec["runner"])
+        if runner_name not in runners:
+            raise ConfigError(f"[tiers.{tier_name}] references unknown runner {runner_name!r}")
+        tiers[tier_name] = TierTarget(runner=runner_name, model=str(spec["model"]))
+
+    checks: list[CheckSpec] = []
+    for entry in raw.get("checks", []):
+        if not isinstance(entry, dict) or not entry.get("name") or not entry.get("command"):
+            raise ConfigError("Each [[checks]] entry requires `name` and `command`")
+        checks.append(
+            CheckSpec(
+                name=str(entry["name"]),
+                command=str(entry["command"]),
+                cwd=str(entry.get("cwd", ".")),
+                timeout_s=int(entry.get("timeout_s", 300)),
+                gpu=bool(entry.get("gpu", False)),
+                continue_on_fail=bool(entry.get("continue_on_fail", False)),
+            )
+        )
+
+    review = raw.get("review", {})
+    loop = raw.get("loop", {})
+    raw_loop_env = loop.get("env", {})
+    if not isinstance(raw_loop_env, dict):
+        raise ConfigError("[loop.env] must be a table of string key/value pairs")
+    loop_env = {str(k): str(v) for k, v in raw_loop_env.items()}
+    board = raw.get("board", {})
+    extensions = {str(k): str(v) for k, v in raw.get("extensions", {}).items()}
+
+    return HarnessConfig(
+        root=project_root,
+        project_name=str(proj["name"]),
+        focus_branch=str(proj.get("focus_branch", "main")),
+        worktree_dir=Path(str(proj.get("worktree_dir", f"../{proj['name']}-worktrees"))),
+        tasks_dir=str(proj.get("tasks_dir", "tasks")),
+        state_dir=str(proj.get("state_dir", ".harness")),
+        docs=tuple(str(d) for d in proj.get("docs", ["AGENTS.md"])),
+        protected=tuple(str(p) for p in raw.get("protected", {}).get("paths", ["harness.toml", "AGENTS.md"])),
+        checks=tuple(checks),
+        runners=runners,
+        tiers=tiers,
+        review_max_rounds=max(1, int(review.get("max_rounds", 3))),
+        review_require_different=bool(review.get("require_different", True)),
+        ticket_rules=str(review.get("ticket_rules", "")),
+        require_ticket_review=bool(review.get("require_ticket_review", False)),
+        build_max_attempts=max(1, int(loop.get("build_max_attempts", 3))),
+        concurrency=max(1, int(loop.get("concurrency", 2))),
+        gpu_checks_enabled=bool(loop.get("gpu_checks_enabled", False)),
+        loop_env=loop_env,
+        board_port=int(board.get("port", 8765)),
+        extensions=extensions,
+    )
+
+
+STARTER_TOML = """# Project configuration for agent-harness (keep project specifics here, never in harness code).
+
+[project]
+name = "{name}"
+focus_branch = "{branch}"
+worktree_dir = "../{name}-worktrees"
+tasks_dir = "tasks"
+state_dir = ".harness"
+docs = ["AGENTS.md"]
+
+[protected]
+# Changes touching these globs pause for human approval before merging.
+paths = ["harness.toml", "AGENTS.md"]
+
+[loop]
+concurrency = 2
+build_max_attempts = 3
+gpu_checks_enabled = false
+
+[review]
+max_rounds = 3
+require_different = true
+require_ticket_review = false
+# ticket_rules = "docs/rules/ticket-bar.md"
+
+[board]
+port = 8765
+
+# Map capability tiers to any configured runner + model (gemini, claude, codex, cursor, shell).
+[tiers.build]
+runner = "gemini"
+model = "gemini-2.5-pro"
+
+[tiers.review]
+runner = "claude"
+model = "sonnet"
+
+[tiers.fast]
+runner = "gemini"
+model = "gemini-2.5-flash"
+
+# Project checks run after every build attempt (add more [[checks]] blocks as needed).
+[[checks]]
+name = "tests"
+command = "python -m pytest -q"
+timeout_s = 120
+"""

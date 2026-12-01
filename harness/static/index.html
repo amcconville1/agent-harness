@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission Control</title>
+<style>
+  :root {
+    --bg: #0b0f17; --panel: #131926; --panel2: #1a2234; --border: #27324a;
+    --text: #e8eef9; --muted: #8fa1bd; --accent: #58a6ff; --ok: #3fb950;
+    --warn: #e3b341; --bad: #f85149; --purple: #b392f0; --chip: #1e273a;
+  }
+  body.light {
+    --bg: #f5f7fb; --panel: #ffffff; --panel2: #eef2f8; --border: #d0d9e6;
+    --text: #161e2e; --muted: #55657d; --accent: #0969da; --ok: #1a7f37;
+    --warn: #9a6700; --bad: #cf222e; --purple: #6f42c1; --chip: #e6ecf5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); --drawer-w: min(700px, 96vw); }
+  .shell { margin-right: 0; transition: margin-right .18s ease; min-width: 0; }
+  body.drawer-open .shell { margin-right: var(--drawer-w); }
+  body.resizing .shell { transition: none; }
+  @media (max-width: 899px) { body.drawer-open .shell { margin-right: 0; } }
+  header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); position: sticky; top: 0; z-index: 10; }
+  .brand { font-weight: 800; font-size: 15.5px; display: flex; align-items: center; gap: 8px; margin-right: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+  .dot.paused { background: var(--warn); }
+  nav { display: flex; gap: 4px; }
+  nav button { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 12px; border-radius: 7px; cursor: pointer; font-weight: 600; }
+  nav button.active { color: var(--text); background: var(--chip); border-color: var(--border); }
+  .spacer { flex: 1; }
+  .btn { background: var(--chip); color: var(--text); border: 1px solid var(--border); padding: 6px 11px; border-radius: 7px; cursor: pointer; font: 600 12.5px/1.2 inherit; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .btn.ok { background: var(--ok); color: #061409; border-color: transparent; }
+  .btn.warn { background: var(--warn); color: #1a1200; border-color: transparent; }
+  .btn.danger { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+  main { max-width: 1180px; margin: 20px auto; padding: 0 20px 64px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .stat .n { font-size: 24px; font-weight: 800; }
+  .stat .l { color: var(--muted); font-size: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+  .pipeline { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .col { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-height: 110px; }
+  .col-head { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 8px; }
+  .chip-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; margin-bottom: 7px; cursor: pointer; }
+  .chip-card:hover { border-color: var(--accent); }
+  .chip-card .ct { font-weight: 600; font-size: 12.5px; margin-top: 3px; }
+  .row { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border-top: 1px solid var(--border); cursor: pointer; border-radius: 6px; }
+  .row:first-of-type { border-top: 0; }
+  .row:hover { background: var(--panel2); }
+  .id { font-family: ui-monospace, monospace; font-size: 11.5px; background: var(--chip); padding: 2px 7px; border-radius: 5px; font-weight: 700; }
+  .pill { font-size: 10.5px; padding: 2px 8px; border-radius: 99px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+  .pill.done { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+  .pill.needs-human { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); }
+  .pill.running, .pill.review { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+  .pill.ready { background: color-mix(in srgb, var(--purple) 20%, transparent); color: var(--purple); }
+  .pill.draft, .pill.parked { background: var(--chip); color: var(--muted); }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .grow { flex: 1; min-width: 0; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prog { height: 7px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .prog > div { height: 100%; background: var(--ok); }
+  input, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; font: inherit; }
+  .drawer { position: fixed; top: 0; right: 0; width: var(--drawer-w); min-width: min(420px, 96vw); max-width: 96vw; height: 100vh; background: var(--panel); border-left: 1px solid var(--border); overflow: hidden; z-index: 30; display: none; box-shadow: -8px 0 28px rgba(0,0,0,.35); }
+  .drawer.open { display: flex; }
+  .drawer-handle { flex: 0 0 12px; cursor: ew-resize; display: flex; align-items: center; justify-content: center; touch-action: none; border-right: 1px solid transparent; }
+  .drawer-handle::after { content: ""; width: 4px; height: 52px; border-radius: 99px; background: var(--border); transition: background .15s, height .15s; }
+  .drawer-handle:hover::after, .drawer-handle.dragging::after { background: var(--accent); height: 84px; }
+  #drawerBody { flex: 1; min-width: 0; padding: 20px; overflow-y: auto; }
+  .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 8px; }
+  .evidence-item { margin: 0; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; cursor: pointer; transition: border-color .15s, transform .12s; }
+  .evidence-item:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .evidence-item img, .evidence-item video { width: 100%; display: block; border-radius: 5px; pointer-events: none; }
+  .evidence-item figcaption { margin-top: 6px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(6, 9, 15, .94); display: none; flex-direction: column; backdrop-filter: blur(4px); }
+  .lightbox.open { display: flex; }
+  .lb-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: rgba(15, 20, 30, .92); flex-wrap: wrap; }
+  .lb-title { font-weight: 700; font-size: 13.5px; color: #eef3fb; }
+  .lb-count { font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); background: rgba(88, 166, 255, .14); padding: 2px 8px; border-radius: 99px; }
+  .lb-stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; padding: 16px 68px; overflow: auto; }
+  .lb-stage img, .lb-stage video { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 12px 42px rgba(0, 0, 0, .65); object-fit: contain; }
+  .lb-stage.zoomed { align-items: flex-start; justify-content: flex-start; padding: 24px; }
+  .lb-stage.zoomed img { max-width: none; max-height: none; width: auto; height: auto; cursor: zoom-out; }
+  .lb-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 68px; border-radius: 10px; border: 1px solid rgba(255,255,255,.18); background: rgba(19, 25, 38, .82); color: #fff; font-size: 28px; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 2; }
+  .lb-nav:hover { background: var(--accent); border-color: var(--accent); }
+  .lb-nav.prev { left: 12px; }
+  .lb-nav.next { right: 12px; }
+  .lb-strip { display: flex; gap: 8px; padding: 8px 14px 12px; overflow-x: auto; border-top: 1px solid var(--border); background: rgba(15, 20, 30, .92); justify-content: safe center; }
+  .lb-thumb { flex: 0 0 auto; width: 92px; height: 56px; border-radius: 6px; overflow: hidden; border: 2px solid transparent; background: #0b0f17; cursor: pointer; position: relative; padding: 0; }
+  .lb-thumb.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(88,166,255,.35); }
+  .lb-thumb img, .lb-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .lb-thumb span { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,.72); color: #eef3fb; font: 600 10px/1.2 ui-monospace, monospace; padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin: 8px 0 0; }
+  .diff-add { color: var(--ok); }
+  .diff-del { color: var(--bad); }
+  .diff-hdr { color: var(--accent); font-weight: 700; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="shell">
+<header>
+  <span class="brand"><span class="dot" id="liveDot"></span><span id="brand">Mission Control</span></span>
+  <nav>
+    <button data-tab="mission" class="active">Mission Control</button>
+    <button data-tab="tasks">Tasks</button>
+    <button data-tab="system">System</button>
+  </nav>
+  <span class="spacer"></span>
+  <button class="btn primary" id="newTaskBtn">+ New Task</button>
+  <button class="btn" id="pauseBtn">Pause</button>
+  <button class="btn" id="themeBtn">Theme</button>
+</header>
+<main id="app"></main>
+</div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-handle" id="drawerHandle" title="Drag left edge to resize (double-click to toggle wide)"></div>
+  <div id="drawerBody"></div>
+</aside>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Media Viewer">
+  <div class="lb-bar">
+    <span class="lb-count" id="lbCount">1 / 1</span>
+    <span class="lb-title" id="lbTitle"></span>
+    <span class="muted" style="font-size:12px">← / → cycle · Esc close</span>
+    <span class="spacer"></span>
+    <button class="btn" id="lbZoom">100% Zoom</button>
+    <a class="btn" id="lbRaw" href="#" target="_blank" style="text-decoration:none">Open Raw</a>
+    <button class="btn primary" id="lbClose">✕ Close</button>
+  </div>
+  <div class="lb-stage" id="lbStage">
+    <button class="lb-nav prev" id="lbPrev" title="Previous (Left Arrow)">‹</button>
+    <div id="lbMedia" style="display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%"></div>
+    <button class="lb-nav next" id="lbNext" title="Next (Right Arrow)">›</button>
+  </div>
+  <div class="lb-strip" id="lbStrip"></div>
+</div>
+<script>
+let DATA = null;
+let LAST_SIG = "";
+let TAB = "mission";
+let QUERY = "";
+let OPEN_TID = null;
+let LB_ITEMS = [];
+let LB_IDX = 0;
+let LB_ZOOM = false;
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function post(url, body = {}) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) alert(j.error || j.message || "Action failed");
+  LAST_SIG = "";
+  await refresh(true);
+}
+
+async function refresh(force = false) {
+  const r = await fetch("/api/overview");
+  const text = await r.text();
+  if (!force && text === LAST_SIG) return;
+  LAST_SIG = text;
+  DATA = JSON.parse(text);
+  document.getElementById("brand").textContent = `${DATA.project.name} · Mission Control`;
+  document.getElementById("liveDot").className = DATA.project.paused ? "dot paused" : "dot";
+  const pb = document.getElementById("pauseBtn");
+  pb.textContent = DATA.project.paused ? "Paused (Resume)" : "Active (Pause)";
+  pb.className = DATA.project.paused ? "btn warn" : "btn";
+  render();
+  if (OPEN_TID && document.getElementById("drawer").classList.contains("open")) openDrawer(OPEN_TID);
+}
+
+function renderDiff(raw) {
+  if (!raw) return '<div class="muted">No diff available yet.</div>';
+  const html = raw.split("\n").map(line => {
+    const e = esc(line);
+    if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="diff-add">${e}</span>`;
+    if (line.startsWith("-") && !line.startsWith("---")) return `<span class="diff-del">${e}</span>`;
+    if (line.startsWith("@@") || line.startsWith("diff --git")) return `<span class="diff-hdr">${e}</span>`;
+    return e;
+  }).join("\n");
+  return `<pre>${html}</pre>`;
+}
+
+function taskActions(t) {
+  const btns = [];
+  if (t.status === "draft") btns.push(`<button class="btn primary" data-act="ready" data-id="${esc(t.id)}">Mark Ready</button>`);
+  if (t.status === "ready") btns.push(`<button class="btn ok" data-act="run" data-id="${esc(t.id)}">▶ Run</button>`);
+  if (t.status === "needs-human") btns.push(`<button class="btn ok" data-act="approve" data-id="${esc(t.id)}">Approve &amp; Merge</button>`);
+  if (t.status === "done" && t.landed_commit) btns.push(`<button class="btn danger" data-act="revert" data-id="${esc(t.id)}">Revert</button>`);
+  if (!["done", "parked", "running", "review"].includes(t.status)) btns.push(`<button class="btn" data-act="park" data-id="${esc(t.id)}">Park</button>`);
+  return btns.join(" ");
+}
+
+function renderTaskRow(t) {
+  return `<div class="row" data-open="${esc(t.id)}">
+    <span class="id">${esc(t.id)}</span>
+    <div class="grow">
+      <div class="title">${esc(t.title)}</div>
+      <div class="muted">${esc(t.note || t.brief)}${t.executed_by ? ` · ${esc(t.executed_by)}` : ""}</div>
+    </div>
+    <span class="pill ${esc(t.status)}">${t.live ? "● " : ""}${esc(t.status)}</span>
+    ${taskActions(t)}
+  </div>`;
+}
+
+function renderBriefCards() {
+  const groups = {};
+  for (const t of DATA.tasks) (groups[t.brief] ||= []).push(t);
+  const entries = Object.entries(groups);
+  if (!entries.length) return "";
+  return `<div class="card"><h2>Features &amp; Briefs</h2><div class="grid2">${entries.map(([b, list]) => {
+    const done = list.filter(x => x.status === "done").length;
+    const pct = Math.round((done / list.length) * 100);
+    return `<div style="background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:12px">
+      <div style="display:flex;justify-content:space-between"><strong>${esc(b)}</strong><span class="muted">${done}/${list.length} merged</span></div>
+      <div class="prog"><div style="width:${pct}%"></div></div>
+    </div>`;
+  }).join("")}</div></div>`;
+}
+
+function renderMission() {
+  const c = DATA.counts;
+  const needs = DATA.tasks.filter(t => t.status === "needs-human");
+  const stages = [
+    ["draft", "Draft"], ["ready", "Ready"], ["running", "Building"],
+    ["review", "Reviewing"], ["needs-human", "Needs You"], ["done", "Merged"]
+  ];
+  return `
+    <div class="stats">
+      <div class="stat"><div class="n" style="color:var(--bad)">${c["needs-human"] || 0}</div><div class="l">Needs You</div></div>
+      <div class="stat"><div class="n" style="color:var(--accent)">${(c.running || 0) + (c.review || 0)}</div><div class="l">In Progress</div></div>
+      <div class="stat"><div class="n" style="color:var(--purple)">${c.ready || 0}</div><div class="l">Ready</div></div>
+      <div class="stat"><div class="n" style="color:var(--ok)">${c.done || 0}</div><div class="l">Merged</div></div>
+      <div class="stat"><div class="n">$${(DATA.total_cost_usd || 0).toFixed(2)}</div><div class="l">Observed Cost</div></div>
+    </div>
+    <div class="card">
+      <h2>Needs You (${needs.length})</h2>
+      ${needs.length ? needs.map(renderTaskRow).join("") : '<div class="muted">Nothing waiting on you. Click "+ New Task" to queue work.</div>'}
+    </div>
+    ${renderBriefCards()}
+    <div class="card">
+      <h2>Live Pipeline</h2>
+      <div class="pipeline">${stages.map(([st, label]) => {
+        const items = DATA.tasks.filter(t => t.status === st);
+        return `<div class="col">
+          <div class="col-head"><span>${label}</span><span>${items.length}</span></div>
+          ${items.map(t => `<div class="chip-card" data-open="${esc(t.id)}">
+            <span class="id">${esc(t.id)}</span>
+            <div class="ct">${esc(t.title)}</div>
+          </div>`).join("") || '<div class="muted" style="font-size:11.5px">—</div>'}
+        </div>`;
+      }).join("")}</div>
+    </div>`;
+}
+
+function renderTasks() {
+  const q = QUERY.toLowerCase().trim();
+  const filtered = DATA.tasks.filter(t => !q || `${t.id} ${t.title} ${t.brief} ${t.status}`.toLowerCase().includes(q));
+  const groups = {};
+  for (const t of filtered) (groups[t.brief] ||= []).push(t);
+  return `
+    <div class="card"><input id="searchBox" placeholder="Search by ID, title, brief, or status..." value="${esc(QUERY)}"></div>
+    ${Object.entries(groups).map(([brief, list]) => `
+      <div class="card"><h2>${esc(brief)} (${list.length})</h2>${list.map(renderTaskRow).join("")}</div>`).join("")
+      || '<div class="card muted">No tasks yet. Click "+ New Task" above to create one.</div>'}`;
+}
+
+function renderSystem() {
+  const p = DATA.project;
+  return `
+    <div class="grid2">
+      <div class="card">
+        <h2>Project Adapter (harness.toml)</h2>
+        <div class="muted">Root: <code>${esc(p.root)}</code></div>
+        <div class="muted" style="margin-top:4px">Branch: <strong>${esc(p.focus_branch)}</strong> · Concurrency: ${p.concurrency} · Review cap: ${p.review_max_rounds} rounds · GPU checks: ${p.gpu_checks_enabled ? "on" : "off"}</div>
+        <h2 style="margin-top:14px">Protected Paths (Require Your Approval)</h2>
+        <pre>${esc(p.protected.join("\n") || "(none)")}</pre>
+        <h2 style="margin-top:14px">Extensions</h2>
+        <pre>${esc(Object.entries(p.extensions).map(([k,v]) => `${k} = ${v}`).join("\n") || "(none)")}</pre>
+      </div>
+      <div class="card">
+        <h2>Configured Runners</h2>
+        ${DATA.runners.map(r => `<div class="row"><span class="id">${esc(r.name)}</span><div class="grow">${esc(r.command)} (${esc(r.kind)})</div><span class="pill ${r.available ? "done" : "needs-human"}">${r.available ? "ready" : "missing"}</span></div>`).join("")}
+        <h2 style="margin-top:14px">Capability Tiers</h2>
+        <pre>${esc(Object.entries(DATA.tiers).map(([k,v]) => `${k.padEnd(8)} -> ${v.runner} / ${v.model}`).join("\n") || "(none)")}</pre>
+        <h2 style="margin-top:14px">Deterministic Checks (${DATA.checks.length})</h2>
+        <pre>${esc(DATA.checks.map(c => `${c.gpu ? "[GPU] " : "[CI]  "}${c.name}: ${c.command}`).join("\n") || "(none)")}</pre>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Recent Events (${DATA.events.length})</h2>
+      <pre>${esc(DATA.events.slice(0, 20).map(e => `${e.at}  ${e.kind}  ${JSON.stringify(e)}`).join("\n") || "(no events yet)")}</pre>
+    </div>`;
+}
+
+function setDrawerWidth(px) {
+  const clamped = Math.max(420, Math.min(Math.round(window.innerWidth * 0.94), Math.round(px)));
+  document.body.style.setProperty("--drawer-w", clamped + "px");
+  try { localStorage.setItem("mc_drawer_w", String(clamped)); } catch {}
+}
+
+function setDrawerOpen(open) {
+  document.getElementById("drawer").classList.toggle("open", open);
+  document.body.classList.toggle("drawer-open", open);
+  if (!open) OPEN_TID = null;
+}
+
+function toggleDrawerWide() {
+  const d = document.getElementById("drawer");
+  const isWide = d.getBoundingClientRect().width >= window.innerWidth * 0.72;
+  setDrawerWidth(isWide ? 660 : Math.round(window.innerWidth * 0.78));
+  const btn = document.getElementById("wideDrawer");
+  if (btn) btn.textContent = isWide ? "Wide" : "Narrow";
+}
+
+async function openDrawer(tid) {
+  const t = DATA.tasks.find(x => x.id === tid);
+  if (!t) return;
+  OPEN_TID = tid;
+  const d = document.getElementById("drawer");
+  const body = document.getElementById("drawerBody");
+  setDrawerOpen(true);
+  const isWide = d.getBoundingClientRect().width >= window.innerWidth * 0.72;
+  body.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+      <span class="id">${esc(t.id)}</span><span class="pill ${esc(t.status)}">${esc(t.status)}</span>
+      <span class="spacer"></span>
+      <button class="btn" id="wideDrawer" title="Toggle wide review layout">${isWide ? "Narrow" : "Wide"}</button>
+      <button class="btn" id="closeDrawer">Close</button>
+    </div>
+    <h2 style="margin-bottom:6px">${esc(t.title)}</h2>
+    <div class="muted">Brief: ${esc(t.brief)} · Attempts: ${t.attempts} · Reviews: ${t.review_rounds} · Cost: $${(t.cost_usd||0).toFixed(2)}</div>
+    <div class="muted" style="margin-bottom:10px">Builder: ${esc(t.executed_by || "—")} · Reviewer: ${esc(t.reviewed_by || "—")}</div>
+    ${t.protected_paths?.length ? `<div class="card" style="border-color:var(--bad)"><strong>Protected paths touched:</strong> ${esc(t.protected_paths.join(", "))}</div>` : ""}
+    ${t.note ? `<div class="card"><strong>Status note:</strong> ${esc(t.note)}</div>` : ""}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px">${taskActions(t)}</div>
+    <strong>Acceptance Criteria</strong>
+    <pre>${esc(t.body)}</pre>
+    <div id="evidenceSlot"></div>
+    <div style="margin-top:14px"><strong>Git Diff</strong><div id="diffSlot" class="muted">Loading diff...</div></div>`;
+  document.getElementById("wideDrawer").onclick = toggleDrawerWide;
+  document.getElementById("closeDrawer").onclick = () => setDrawerOpen(false);
+  const dr = await fetch(`/api/task/${encodeURIComponent(tid)}/diff`);
+  if (dr.ok && OPEN_TID === tid) {
+    const dj = await dr.json();
+    const ev = document.getElementById("evidenceSlot");
+    if (ev && dj.artifacts?.length) {
+      LB_ITEMS = dj.artifacts;
+      ev.innerHTML = `<div style="margin-top:14px"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><strong>Visual Evidence (${dj.artifacts.length})</strong><span class="muted" style="font-size:12px">Click any item for full-screen viewer (← / → to cycle)</span></div><div class="evidence-grid">${dj.artifacts.map((a, idx) =>
+        `<figure class="evidence-item" data-lb="${idx}">${
+          a.kind === "video"
+            ? `<video autoplay loop muted playsinline src="${esc(a.url)}"></video>`
+            : `<img src="${esc(a.url)}" alt="${esc(a.name)}">`
+        }<figcaption><span>${esc(a.name)}</span><span style="color:var(--accent);font-weight:600">Inspect</span></figcaption></figure>`
+      ).join("")}</div></div>`;
+    } else {
+      LB_ITEMS = [];
+    }
+    const slot = document.getElementById("diffSlot");
+    if (slot) slot.innerHTML = `<div class="muted" style="margin:4px 0">${esc(dj.source)}${dj.files?.length ? ` · ${dj.files.length} file(s): ${esc(dj.files.join(", "))}` : ""}</div>${renderDiff(dj.diff)}`;
+  }
+}
+
+function openNewTaskDrawer() {
+  OPEN_TID = null;
+  document.getElementById("drawerBody").innerHTML = `
+    <div style="display:flex;align-items:center;margin-bottom:12px"><h2>New Task</h2><span class="spacer"></span><button class="btn" id="closeDrawer">Close</button></div>
+    <div style="display:grid;gap:10px">
+      <input id="ntTitle" placeholder="Short title (e.g. Add retry backoff)">
+      <input id="ntBrief" placeholder="Feature / Brief group (e.g. Core)">
+      <textarea id="ntBody" rows="8" placeholder="Acceptance criteria in plain words..."></textarea>
+      <label class="muted"><input type="checkbox" id="ntReady" style="width:auto" checked> Mark Ready immediately</label>
+      <button class="btn primary" id="ntSave">Create Task</button>
+    </div>`;
+  setDrawerOpen(true);
+  document.getElementById("closeDrawer").onclick = () => setDrawerOpen(false);
+  document.getElementById("ntSave").onclick = async () => {
+    await post("/api/task/new", {
+      title: document.getElementById("ntTitle").value,
+      brief: document.getElementById("ntBrief").value,
+      body: document.getElementById("ntBody").value,
+      ready: document.getElementById("ntReady").checked,
+    });
+    setDrawerOpen(false);
+  };
+}
+
+(() => {
+  try {
+    const saved = Number(localStorage.getItem("mc_drawer_w"));
+    if (saved >= 420) setDrawerWidth(saved);
+  } catch {}
+  const handle = document.getElementById("drawerHandle");
+  let dragging = false;
+  handle.addEventListener("pointerdown", e => {
+    dragging = true;
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+    handle.setPointerCapture(e.pointerId);
+    document.body.style.userSelect = "none";
+  });
+  handle.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    setDrawerWidth(window.innerWidth - e.clientX);
+  });
+  const stop = e => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    document.body.style.userSelect = "";
+    try { handle.releasePointerCapture(e.pointerId); } catch {}
+  };
+  handle.addEventListener("pointerup", stop);
+  handle.addEventListener("pointercancel", stop);
+  handle.addEventListener("dblclick", toggleDrawerWide);
+})();
+
+function render() {
+  const app = document.getElementById("app");
+  app.innerHTML = TAB === "mission" ? renderMission() : TAB === "tasks" ? renderTasks() : renderSystem();
+  const sb = document.getElementById("searchBox");
+  if (sb) sb.oninput = e => { QUERY = e.target.value; render(); document.getElementById("searchBox")?.focus(); };
+}
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  TAB = b.dataset.tab;
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  render();
+});
+document.getElementById("pauseBtn").onclick = () => post("/api/pause", { paused: !DATA.project.paused });
+document.getElementById("newTaskBtn").onclick = openNewTaskDrawer;
+document.getElementById("themeBtn").onclick = () => document.body.classList.toggle("light");
+function renderLightbox() {
+  if (!LB_ITEMS.length) return;
+  const n = LB_ITEMS.length;
+  LB_IDX = ((LB_IDX % n) + n) % n;
+  const item = LB_ITEMS[LB_IDX];
+  document.getElementById("lbCount").textContent = `${LB_IDX + 1} / ${n}`;
+  document.getElementById("lbTitle").textContent = item.name;
+  document.getElementById("lbRaw").href = item.url;
+  const stage = document.getElementById("lbStage");
+  stage.classList.toggle("zoomed", LB_ZOOM && item.kind !== "video");
+  const zbtn = document.getElementById("lbZoom");
+  zbtn.style.display = item.kind === "video" ? "none" : "";
+  zbtn.textContent = LB_ZOOM ? "Fit Screen" : "100% Zoom";
+  const media = document.getElementById("lbMedia");
+  media.innerHTML = item.kind === "video"
+    ? `<video controls autoplay loop muted playsinline src="${esc(item.url)}"></video>`
+    : `<img src="${esc(item.url)}" alt="${esc(item.name)}" title="Click to toggle 100% zoom">`;
+  if (item.kind !== "video") {
+    media.querySelector("img").onclick = e => { e.stopPropagation(); LB_ZOOM = !LB_ZOOM; renderLightbox(); };
+  }
+  const strip = document.getElementById("lbStrip");
+  strip.innerHTML = LB_ITEMS.map((a, i) => `
+    <button class="lb-thumb ${i === LB_IDX ? "active" : ""}" data-lb-jump="${i}" title="${esc(a.name)}">
+      ${a.kind === "video" ? `<video muted playsinline src="${esc(a.url)}"></video>` : `<img src="${esc(a.url)}" alt="">`}
+      <span>${i + 1}</span>
+    </button>`).join("");
+  strip.querySelector(".lb-thumb.active")?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  document.getElementById("lbPrev").style.display = n > 1 ? "" : "none";
+  document.getElementById("lbNext").style.display = n > 1 ? "" : "none";
+}
+
+function openLightbox(idx) {
+  if (!LB_ITEMS.length) return;
+  LB_IDX = idx;
+  LB_ZOOM = false;
+  document.getElementById("lightbox").classList.add("open");
+  renderLightbox();
+}
+
+function closeLightbox() {
+  const lb = document.getElementById("lightbox");
+  lb.classList.remove("open");
+  document.getElementById("lbMedia").innerHTML = "";
+}
+
+document.getElementById("lbClose").onclick = closeLightbox;
+document.getElementById("lbPrev").onclick = e => { e.stopPropagation(); LB_IDX -= 1; LB_ZOOM = false; renderLightbox(); };
+document.getElementById("lbNext").onclick = e => { e.stopPropagation(); LB_IDX += 1; LB_ZOOM = false; renderLightbox(); };
+document.getElementById("lbZoom").onclick = () => { LB_ZOOM = !LB_ZOOM; renderLightbox(); };
+document.getElementById("lbStage").onclick = e => { if (e.target.id === "lbStage") closeLightbox(); };
+document.getElementById("lbStrip").onclick = e => {
+  const b = e.target.closest("[data-lb-jump]");
+  if (b) { LB_IDX = Number(b.dataset.lbJump); LB_ZOOM = false; renderLightbox(); }
+};
+document.addEventListener("keydown", e => {
+  if (!document.getElementById("lightbox").classList.contains("open")) return;
+  if (e.key === "Escape") { e.preventDefault(); closeLightbox(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); LB_IDX -= 1; LB_ZOOM = false; renderLightbox(); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); LB_IDX += 1; LB_ZOOM = false; renderLightbox(); }
+  else if (e.key === " ") {
+    const v = document.querySelector("#lbMedia video");
+    if (v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  }
+});
+
+document.body.addEventListener("click", e => {
+  const lb = e.target.closest("[data-lb]");
+  if (lb) { e.stopPropagation(); openLightbox(Number(lb.dataset.lb)); return; }
+  const act = e.target.closest("[data-act]");
+  if (act) {
+    e.stopPropagation();
+    if (act.dataset.act === "revert" && !confirm(`Revert merged commit for ${act.dataset.id}?`)) return;
+    post(`/api/task/${act.dataset.id}/${act.dataset.act}`);
+    return;
+  }
+  const row = e.target.closest("[data-open]");
+  if (row) openDrawer(row.dataset.open);
+});
+
+refresh(true);
+setInterval(() => refresh(false), 4000);
+</script>
+</body>
+</html>
