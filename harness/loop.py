@@ -30,6 +30,9 @@ from .tasks import (
     list_tasks,
     load_state,
     log_event,
+    parse_task_file,
+    render_pr_summary,
+    save_pr_summary,
     save_state,
     task_digest,
     ticket_review_current,
@@ -287,6 +290,98 @@ def review_ticket(cfg: HarnessConfig, task: Task) -> tuple[bool, list[str], str]
     return passed, findings, out
 
 
+def _ticket_revise_prompt(
+    cfg: HarnessConfig, task: Task, findings: list[str], revise_round: int
+) -> str:
+    docs = ", ".join(cfg.docs) if cfg.docs else "AGENTS.md"
+    target = str(task.path) if task.path else f"{cfg.tasks_dir}/{task.id}.md"
+    blockers = "\n".join(f"- {f}" for f in findings) or "- Address ticket review feedback."
+    return (
+        f"Ticket revision round {revise_round} for task {task.id}: {task.title}\n"
+        f"Project: {cfg.project_name} (key docs: {docs}).\n"
+        f"Edit ONLY the ticket file `{target}` to address the findings below. "
+        "Do NOT edit any source/code files and do NOT create git commits.\n"
+        "Preserve the `+++ ... +++` TOML frontmatter and the two-part Markdown template "
+        "(`## Summary`, `## Source`, `## Done when`, `## Out of scope`, and "
+        "`<details><summary>Agent Context</summary>` with `## Files to read`, `## Test plan`, `## Evidence`).\n"
+        "Inspect the codebase if needed so paths, scope, and test commands are accurate.\n\n"
+        f"## Review Findings to Fix\n{blockers}\n\n"
+        f"## Current Ticket ({task.id})\n{task.body}\n"
+    )
+
+
+def review_and_revise_ticket(
+    cfg: HarnessConfig,
+    task: Task,
+    *,
+    auto_revise: bool | None = None,
+) -> tuple[bool, list[str], str]:
+    """Run ticket review and optionally auto-revise up to `cfg.ticket_review_max_rounds`."""
+    current = task
+    passed, findings, out = review_ticket(cfg, current)
+    do_revise = cfg.auto_revise_ticket if auto_revise is None else auto_revise
+    if passed or not do_revise or current.path is None:
+        return passed, findings, out
+
+    reviser_tier = cfg.tiers.get("fast") or cfg.tiers.get("build")
+    if reviser_tier is None:
+        raise ValueError("Missing [tiers.fast] (or [tiers.build]) in harness.toml for ticket revision")
+
+    for revise_round in range(1, cfg.ticket_review_max_rounds + 1):
+        rev_res = run_agent(
+            cfg.runners[reviser_tier.runner],
+            reviser_tier.model,
+            _ticket_revise_prompt(cfg, current, findings, revise_round),
+            cfg.root,
+            readonly=False,
+            extra_env=cfg.loop_env,
+        )
+        st = load_state(cfg.state_path, current.id)
+        _record_cost(st, rev_res)
+        save_state(cfg.state_path, st)
+
+        parse_err = ""
+        if rev_res.ok:
+            try:
+                current = parse_task_file(current.path)
+            except ValueError as exc:
+                parse_err = str(exc)
+
+        ev_extra = {"error": parse_err} if parse_err else {}
+        log_event(
+            cfg.state_path,
+            "ticket_review.revise",
+            task=current.id,
+            round=revise_round,
+            ok=rev_res.ok and not parse_err,
+            duration_s=rev_res.duration_s,
+            runner=rev_res.runner,
+            model=rev_res.model,
+            cost_usd=rev_res.cost_usd,
+            **ev_extra,
+        )
+        if not rev_res.ok:
+            findings = [f"[other] Ticket reviser exited {rev_res.exit_code}", *findings][:5]
+            break
+        if parse_err:
+            findings = [f"[template] Ticket reviser produced invalid frontmatter: {parse_err}"]
+            break
+
+        passed, findings, out = review_ticket(cfg, current)
+        if passed:
+            return True, [], out
+
+    st = load_state(cfg.state_path, current.id)
+    st.ticket_review = "revise"
+    st.ticket_findings = findings
+    st.note = (
+        f"Ticket review failed after {cfg.ticket_review_max_rounds} revision round(s) "
+        f"({len(findings)} blocker(s))"
+    )
+    save_state(cfg.state_path, st)
+    return False, findings, out
+
+
 _REASON_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("missing-test", ("test", "coverage", "assert", "regression")),
     ("safety", ("unwrap", "panic", "crash", "leak", "security", "unsafe", "injection")),
@@ -326,6 +421,28 @@ def _record_cost(st: TaskState, res: RunResult) -> None:
         st.cost_usd += res.cost_usd
 
 
+def _write_pr_summary(
+    cfg: HarnessConfig,
+    task: Task,
+    st: TaskState,
+    files: list[str],
+    check_results: list[CheckResult],
+    review_history: list[dict],
+    protected_hits: list[str] | None = None,
+) -> None:
+    checks = [{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results]
+    text = render_pr_summary(
+        task,
+        st,
+        focus_branch=cfg.focus_branch,
+        changed_files=files,
+        checks=checks,
+        review_history=review_history,
+        protected_hits=protected_hits,
+    )
+    save_pr_summary(cfg.state_path, task.id, text)
+
+
 def run_task(
     cfg: HarnessConfig,
     task: Task,
@@ -336,11 +453,13 @@ def run_task(
     """Execute one task end-to-end: [ticket review ->] worktree -> build -> checks -> cross-model review -> merge."""
     st = load_state(cfg.state_path, task.id)
     if cfg.require_ticket_review and not force and not ticket_review_current(task, st):
-        passed, findings, _ = review_ticket(cfg, task)
+        passed, findings, _ = review_and_revise_ticket(cfg, task)
         st = load_state(cfg.state_path, task.id)
         if not passed:
             summary = "; ".join(findings[:3]) or "revise ticket before running"
             return _pause_for_human(cfg, st, f"Ticket review failed: {summary[:300]}")
+        if task.path and task.path.is_file():
+            task = parse_task_file(task.path)
 
     build_tier = _pick_tier(cfg, "build")
     review_tier = cfg.tiers.get("review")
@@ -357,6 +476,7 @@ def run_task(
 
     feedback = ""
     prior_findings: list[str] = []
+    review_history: list[dict] = []
     review_rounds = 0
     build_failures = 0
 
@@ -444,6 +564,7 @@ def run_task(
             _record_cost(st, rev)
             passed = rev.ok and _review_passed(rev.stdout)
             categories, findings = ([], []) if passed else _extract_review_reasons(rev.stdout or rev.stderr)
+            review_history.append({"round": review_rounds, "passed": passed, "findings": findings})
             log_event(
                 cfg.state_path,
                 "review.end",
@@ -460,28 +581,34 @@ def run_task(
             if not passed:
                 if review_rounds >= cfg.review_max_rounds:
                     summary = "; ".join(findings[:2]) or "review did not pass"
-                    return _pause_for_human(
-                        cfg,
-                        st,
-                        f"Review failed {review_rounds} rounds (human review required): {summary[:260]}",
-                    )
+                    note = f"Review failed {review_rounds} rounds (human review required): {summary[:260]}"
+                    st.status = "needs-human"
+                    st.note = note
+                    _write_pr_summary(cfg, task, st, files, check_results, review_history)
+                    return _pause_for_human(cfg, st, note)
                 prior_findings = findings
                 feedback = f"Review round {review_rounds} findings:\n{(rev.stdout or rev.stderr)[-3000:]}"
                 st.status = "running"
                 save_state(cfg.state_path, st)
                 continue
 
-        # Protected-path human gate
+        # Protected-path human gate & PR summary
         protected_hits = match_protected(files, cfg.protected)
         if protected_hits and not approved_protected:
             st.protected_paths = protected_hits
-            return _pause_for_human(
-                cfg,
-                st,
-                f"Touches protected paths ({', '.join(protected_hits)}). Approve on Mission Control or `harness task approve {task.id}`.",
+            note = (
+                f"Touches protected paths ({', '.join(protected_hits)}). "
+                f"Approve on Mission Control or `harness task approve {task.id}`."
             )
+            st.status = "needs-human"
+            st.note = note
+            _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
+            return _pause_for_human(cfg, st, note)
+
+        _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
 
         # Serialized rebase -> verify merged result -> fast-forward
+        final_checks = check_results
         try:
             with merge_lock(cfg.state_path / "merge.lock"):
                 if not is_clean(cfg.root, ignore_untracked=True):
@@ -523,6 +650,7 @@ def run_task(
                         st.status = "running"
                         save_state(cfg.state_path, st)
                         continue
+                    final_checks = post_results
 
                 merged = fast_forward(cfg.root, wt, branch, cfg.focus_branch)
         except GitError as exc:
@@ -536,6 +664,7 @@ def run_task(
         st.protected_paths = []
         st.note = f"Merged {merged.commit[:8]} onto {cfg.focus_branch}"
         save_state(cfg.state_path, st)
+        _write_pr_summary(cfg, task, st, files, final_checks, review_history, protected_hits=[])
         log_event(cfg.state_path, "task.done", task=task.id, commit=merged.commit)
         remove_worktree(cfg.root, wt)
         return st
@@ -559,10 +688,35 @@ def deps_met(cfg: HarnessConfig, task: Task) -> bool:
 
 
 def tick_once(cfg: HarnessConfig) -> list[TaskState]:
-    """Advance up to `concurrency` ready tasks whose dependencies are done."""
+    """Advance draft tickets (when auto-revise is on) and up to `concurrency` ready tasks."""
     if is_paused(cfg.state_path):
         log_event(cfg.state_path, "tick.paused")
         return []
+    if cfg.require_ticket_review and cfg.auto_revise_ticket:
+        reviewed = 0
+        for task in list_tasks(cfg.tasks_path):
+            if reviewed >= cfg.concurrency:
+                break
+            st = load_state(cfg.state_path, task.id)
+            if st.status != "draft":
+                continue
+            reviewed += 1
+            if ticket_review_current(task, st):
+                passed = True
+            else:
+                passed, _, _ = review_and_revise_ticket(cfg, task, auto_revise=True)
+            st = load_state(cfg.state_path, task.id)
+            if passed:
+                st.status = "ready"
+                st.note = ""
+                save_state(cfg.state_path, st)
+            else:
+                summary = "; ".join(st.ticket_findings[:2]) or "revise ticket"
+                _pause_for_human(
+                    cfg,
+                    st,
+                    f"Ticket review failed after {cfg.ticket_review_max_rounds} revision round(s): {summary[:240]}",
+                )
     ran: list[TaskState] = []
     for task in list_tasks(cfg.tasks_path):
         if len(ran) >= cfg.concurrency:

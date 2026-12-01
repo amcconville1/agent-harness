@@ -134,7 +134,10 @@ def next_task_id(tasks_dir: Path) -> str:
     return f"T-{highest + 1:03d}"
 
 
-DEFAULT_TASK_BODY = """## Source
+DEFAULT_TASK_BODY = """## Summary
+- One-sentence summary of the outcome for a human reader.
+
+## Source
 - Why this task exists (user note, issue link, or failing check).
 
 ## Done when
@@ -143,18 +146,31 @@ DEFAULT_TASK_BODY = """## Source
 ## Out of scope
 - Keep edits strictly scoped to this task; do not refactor unrelated files.
 
+<details><summary>Agent Context</summary>
+
 ## Files to read
 - List key starting files or docs here.
 
+## Test plan
+- List targeted tests or commands that prove the change works.
+
 ## Evidence
 - Optional: drop visual proof (.webp/.png/.mp4) into `$HARNESS_ARTIFACTS_DIR` via a task check.
+
+</details>
 """
 
 _REQUIRED_SECTIONS = ("Source", "Done when", "Out of scope", "Files to read")
 _PLACEHOLDER_LINES = (
+    "One-sentence summary of the outcome for a human reader.",
     "Why this task exists (user note, issue link, or failing check).",
     "Observable outcome verified by a test or deterministic check.",
     "List key starting files or docs here.",
+    "List targeted tests or commands that prove the change works.",
+)
+_DETAILS_WRAPPER_RE = re.compile(
+    r"</?details\b[^>]*>|<summary\b[^>]*>.*?</summary>",
+    re.IGNORECASE,
 )
 
 
@@ -180,13 +196,15 @@ def ticket_review_current(task: Task, st: TaskState) -> bool:
 def _markdown_sections(body: str) -> dict[str, str]:
     sections: dict[str, list[str]] = {}
     current = ""
-    for line in body.splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
+    for raw in body.splitlines():
+        line = _DETAILS_WRAPPER_RE.sub("", raw)
+        m = re.match(r"^##\s+(.+?)\s*$", line.strip())
         if m:
             current = m.group(1).strip().lower()
             sections.setdefault(current, [])
         elif current:
-            sections[current].append(line)
+            if line.strip() or (not raw.strip() and sections[current]):
+                sections[current].append(line)
     return {k: "\n".join(v).strip() for k, v in sections.items()}
 
 
@@ -240,6 +258,115 @@ def create_task(
 
 def state_file(state_dir: Path, tid: str) -> Path:
     return state_dir / "tasks" / f"{tid}.json"
+
+
+def summary_file(state_dir: Path, tid: str) -> Path:
+    return state_dir / "summaries" / f"{tid}.md"
+
+
+def render_pr_summary(
+    task: Task,
+    st: TaskState,
+    *,
+    focus_branch: str = "main",
+    changed_files: list[str] | None = None,
+    checks: list[dict] | None = None,
+    review_history: list[dict] | None = None,
+    protected_hits: list[str] | None = None,
+) -> str:
+    """Render a two-part PR / change summary: human-readable top + collapsible Agent Context."""
+    sections = _markdown_sections(task.body)
+    top_summary = sections.get("summary") or f"- {task.title}"
+    files = list(changed_files or [])
+    check_rows = list(checks or [])
+    reviews = list(review_history or [])
+    prot = list(protected_hits if protected_hits is not None else st.protected_paths)
+
+    verif_lines: list[str] = []
+    if check_rows:
+        passed_n = sum(1 for c in check_rows if c.get("ok"))
+        items = ", ".join(
+            f"`{c['name']}` {'PASS' if c.get('ok') else 'FAIL'} ({c.get('duration_s', 0)}s)"
+            for c in check_rows
+        )
+        verif_lines.append(f"- Checks ({passed_n}/{len(check_rows)} passed): {items}")
+    else:
+        verif_lines.append("- Checks: none configured.")
+    if reviews:
+        last = reviews[-1]
+        verdict = "PASS" if last.get("passed") else "FIX"
+        by = f" by `{st.reviewed_by}`" if st.reviewed_by else ""
+        verif_lines.append(f"- Code review: {verdict} after {len(reviews)} round(s){by}.")
+    else:
+        verif_lines.append("- Code review: not run.")
+
+    notes: list[str] = []
+    if prot:
+        notes.append(
+            f"- Touches protected paths: {', '.join(f'`{p}`' for p in prot)} "
+            f"(approve via Mission Control or `harness task approve {task.id}`)."
+        )
+    if st.landed_commit:
+        notes.append(
+            f"- Merged `{st.landed_commit[:8]}` onto `{focus_branch}`. "
+            f"Revert with `harness revert {task.id}` or `git revert {st.landed_commit[:8]}`."
+        )
+    elif st.note:
+        notes.append(f"- {st.note}")
+    if not notes:
+        notes.append("- No protected paths touched; ready for fast-forward merge.")
+
+    file_lines = [f"- `{f}`" for f in files] or ["- (none)"]
+    check_lines = [
+        f"- `{c['name']}`: {'PASS' if c.get('ok') else 'FAIL'} ({c.get('duration_s', 0)}s)"
+        for c in check_rows
+    ] or ["- (none)"]
+    review_lines: list[str] = []
+    for r in reviews:
+        verdict = "PASS" if r.get("passed") else "FIX"
+        findings = r.get("findings") or []
+        detail = f" — {'; '.join(findings)}" if findings else ""
+        review_lines.append(f"- Round {r.get('round', '?')}: {verdict}{detail}")
+    if not review_lines:
+        review_lines = ["- (none)"]
+
+    revert_cmd = (
+        f"`harness revert {task.id}` / `git revert {st.landed_commit[:8]}`"
+        if st.landed_commit
+        else f"`harness revert {task.id}` (once merged)"
+    )
+    meta_lines = [
+        f"- Task: `{task.id}`",
+        f"- Status: `{st.status}`",
+        f"- Branch: `{st.branch or '(none)'}` -> `{focus_branch}`",
+        f"- Landed commit: `{st.landed_commit}`" if st.landed_commit else "- Landed commit: pending",
+        f"- Builder: `{st.executed_by or '(none)'}`",
+        f"- Reviewer: `{st.reviewed_by or '(none)'}`",
+        f"- Attempts: `{st.attempts}` | Review rounds: `{st.review_rounds}` | Cost: `${st.cost_usd:.4f}`",
+        f"- Revert: {revert_cmd}",
+    ]
+
+    return (
+        f"# {task.id}: {task.title}\n\n"
+        f"## Summary\n{top_summary}\n\n"
+        f"## Verification\n" + "\n".join(verif_lines) + "\n\n"
+        f"## Human review notes\n" + "\n".join(notes) + "\n\n"
+        "<details><summary>Agent Context</summary>\n\n"
+        "## Changed files\n" + "\n".join(file_lines) + "\n\n"
+        "## Checks run\n" + "\n".join(check_lines) + "\n\n"
+        "## Review history\n" + "\n".join(review_lines) + "\n\n"
+        "## Metadata\n" + "\n".join(meta_lines) + "\n\n"
+        "</details>\n"
+    )
+
+
+def save_pr_summary(state_dir: Path, tid: str, content: str) -> Path:
+    p = summary_file(state_dir, tid)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(content.rstrip() + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(p)
+    return p
 
 
 def load_state(state_dir: Path, tid: str) -> TaskState:

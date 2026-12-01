@@ -58,6 +58,20 @@
   .pill.running, .pill.review { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
   .pill.ready { background: color-mix(in srgb, var(--purple) 20%, transparent); color: var(--purple); }
   .pill.draft, .pill.parked { background: var(--chip); color: var(--muted); }
+  .pill.pass { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+  .pill.revise { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+  .findings-card { border-color: var(--warn); }
+  .findings-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+  .findings-list li { margin: 4px 0; }
+  .summary-card .md-h { font-weight: 700; font-size: 13.5px; margin: 10px 0 4px; }
+  .summary-card .md-h:first-child { margin-top: 0; }
+  .summary-card .md-p { margin: 4px 0; font-size: 13px; }
+  .summary-card .md-list { margin: 4px 0 6px; padding-left: 18px; font-size: 13px; }
+  .summary-card .md-list li { margin: 2px 0; }
+  .summary-card code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--chip); padding: 1px 5px; border-radius: 4px; }
+  .summary-details { margin-top: 10px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .summary-details > summary { cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--muted); }
+  .summary-details[open] > summary { margin-bottom: 8px; color: var(--text); }
   .muted { color: var(--muted); font-size: 12.5px; }
   .grow { flex: 1; min-width: 0; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -150,12 +164,50 @@ let LB_ZOOM = false;
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
+const TICKET_TEMPLATE = [
+  "## Summary",
+  "- One-sentence summary of the outcome for a human reader.",
+  "",
+  "## Source",
+  "- Why this task exists (user note, issue link, or failing check).",
+  "",
+  "## Done when",
+  "- [ ] Observable outcome verified by a test or deterministic check.",
+  "",
+  "## Out of scope",
+  "- Keep edits strictly scoped to this task; do not refactor unrelated files.",
+  "",
+  "<details><summary>Agent Context</summary>",
+  "",
+  "## Files to read",
+  "- List key starting files or docs here.",
+  "",
+  "## Test plan",
+  "- List targeted tests or commands that prove the change works.",
+  "",
+  "## Evidence",
+  "- Optional: drop visual proof (.webp/.png/.mp4) into `$HARNESS_ARTIFACTS_DIR` via a task check.",
+  "",
+  "</details>",
+].join("\n");
+
+function formatFindings(list) {
+  return list.map(f => `• ${f}`).join("\n");
+}
+
 async function post(url, body = {}) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json();
-  if (!r.ok) alert(j.error || j.message || "Action failed");
+  if (!r.ok) {
+    const base = j.error || j.message || "Action failed";
+    const msg = Array.isArray(j.findings) && j.findings.length ? `${base}:\n\n${formatFindings(j.findings)}` : base;
+    alert(msg);
+  } else if (j.passed === false && Array.isArray(j.findings) && j.findings.length) {
+    alert(`Ticket review requested revisions:\n\n${formatFindings(j.findings)}`);
+  }
   LAST_SIG = "";
   await refresh(true);
+  return { ok: r.ok, data: j };
 }
 
 async function refresh(force = false) {
@@ -185,9 +237,70 @@ function renderDiff(raw) {
   return `<pre>${html}</pre>`;
 }
 
+function formatInline(raw) {
+  return esc(raw).split(/(`[^`]+`)/g).map(seg => {
+    if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
+      return `<code>${seg.slice(1, -1)}</code>`;
+    }
+    return seg.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }).join("");
+}
+
+function renderSafeMarkdown(text) {
+  const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let inList = false, inCode = false, codeBuf = [];
+  const closeList = () => { if (inList) { out.push("</ul>"); inList = false; } };
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      closeList();
+      if (inCode) { out.push(`<pre>${esc(codeBuf.join("\n"))}</pre>`); codeBuf = []; inCode = false; }
+      else { inCode = true; }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    const t = line.trim();
+    if (!t) { closeList(); continue; }
+    const hm = t.match(/^#{1,4}\s+(.*)$/);
+    if (hm) { closeList(); out.push(`<div class="md-h">${formatInline(hm[1])}</div>`); continue; }
+    const lm = line.match(/^\s*[-*]\s+(.*)$/);
+    if (lm) {
+      if (!inList) { out.push('<ul class="md-list">'); inList = true; }
+      out.push(`<li>${formatInline(lm[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p class="md-p">${formatInline(t)}</p>`);
+  }
+  closeList();
+  if (inCode) out.push(`<pre>${esc(codeBuf.join("\n"))}</pre>`);
+  return out.join("");
+}
+
+function renderSummary(raw) {
+  if (!raw || !raw.trim()) return "";
+  const re = /<details\b[^>]*>\s*(?:<summary\b[^>]*>([\s\S]*?)<\/summary>)?([\s\S]*?)<\/details>/gi;
+  const parts = [];
+  let last = 0, m;
+  while ((m = re.exec(raw)) !== null) {
+    const before = raw.slice(last, m.index).trim();
+    if (before) parts.push(`<div class="summary-body">${renderSafeMarkdown(before)}</div>`);
+    const title = (m[1] || "Agent Context").trim();
+    const inner = (m[2] || "").trim();
+    parts.push(`<details class="summary-details"><summary>${esc(title)}</summary><div class="summary-body">${renderSafeMarkdown(inner)}</div></details>`);
+    last = re.lastIndex;
+  }
+  const tail = raw.slice(last).trim();
+  if (tail) parts.push(`<div class="summary-body">${renderSafeMarkdown(tail)}</div>`);
+  return `<div class="card summary-card" style="margin-top:14px"><h2 style="margin-bottom:8px">PR / Change Summary</h2>${parts.join("")}</div>`;
+}
+
 function taskActions(t) {
   const btns = [];
-  if (t.status === "draft") btns.push(`<button class="btn primary" data-act="ready" data-id="${esc(t.id)}">Mark Ready</button>`);
+  if (t.status === "draft") {
+    btns.push(`<button class="btn" data-act="review-ticket" data-id="${esc(t.id)}">Review Ticket</button>`);
+    btns.push(`<button class="btn primary" data-act="ready" data-id="${esc(t.id)}">Mark Ready</button>`);
+  }
   if (t.status === "ready") btns.push(`<button class="btn ok" data-act="run" data-id="${esc(t.id)}">▶ Run</button>`);
   if (t.status === "needs-human") btns.push(`<button class="btn ok" data-act="approve" data-id="${esc(t.id)}">Approve &amp; Merge</button>`);
   if (t.status === "done" && t.landed_commit) btns.push(`<button class="btn danger" data-act="revert" data-id="${esc(t.id)}">Revert</button>`);
@@ -276,7 +389,7 @@ function renderSystem() {
       <div class="card">
         <h2>Project Adapter (harness.toml)</h2>
         <div class="muted">Root: <code>${esc(p.root)}</code></div>
-        <div class="muted" style="margin-top:4px">Branch: <strong>${esc(p.focus_branch)}</strong> · Concurrency: ${p.concurrency} · Review cap: ${p.review_max_rounds} rounds · GPU checks: ${p.gpu_checks_enabled ? "on" : "off"}</div>
+        <div class="muted" style="margin-top:4px">Branch: <strong>${esc(p.focus_branch)}</strong> · Concurrency: ${p.concurrency} · Review cap: ${p.review_max_rounds} rounds · Ticket review: ${p.require_ticket_review ? "required" : "optional"} · GPU checks: ${p.gpu_checks_enabled ? "on" : "off"}</div>
         <h2 style="margin-top:14px">Protected Paths (Require Your Approval)</h2>
         <pre>${esc(p.protected.join("\n") || "(none)")}</pre>
         <h2 style="margin-top:14px">Extensions</h2>
@@ -325,9 +438,12 @@ async function openDrawer(tid) {
   const body = document.getElementById("drawerBody");
   setDrawerOpen(true);
   const isWide = d.getBoundingClientRect().width >= window.innerWidth * 0.72;
+  const trBadge = t.ticket_review
+    ? `<span class="pill ${t.ticket_review === "pass" ? "pass" : "revise"}">Ticket: ${esc(t.ticket_review)}</span>`
+    : "";
   body.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
-      <span class="id">${esc(t.id)}</span><span class="pill ${esc(t.status)}">${esc(t.status)}</span>
+      <span class="id">${esc(t.id)}</span><span class="pill ${esc(t.status)}">${esc(t.status)}</span>${trBadge}
       <span class="spacer"></span>
       <button class="btn" id="wideDrawer" title="Toggle wide review layout">${isWide ? "Narrow" : "Wide"}</button>
       <button class="btn" id="closeDrawer">Close</button>
@@ -336,10 +452,12 @@ async function openDrawer(tid) {
     <div class="muted">Brief: ${esc(t.brief)} · Attempts: ${t.attempts} · Reviews: ${t.review_rounds} · Cost: $${(t.cost_usd||0).toFixed(2)}</div>
     <div class="muted" style="margin-bottom:10px">Builder: ${esc(t.executed_by || "—")} · Reviewer: ${esc(t.reviewed_by || "—")}</div>
     ${t.protected_paths?.length ? `<div class="card" style="border-color:var(--bad)"><strong>Protected paths touched:</strong> ${esc(t.protected_paths.join(", "))}</div>` : ""}
+    ${t.ticket_findings?.length ? `<div class="card findings-card"><strong>Ticket Review Findings (${t.ticket_findings.length})</strong><ul class="findings-list">${t.ticket_findings.map(f => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
     ${t.note ? `<div class="card"><strong>Status note:</strong> ${esc(t.note)}</div>` : ""}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px">${taskActions(t)}</div>
     <strong>Acceptance Criteria</strong>
     <pre>${esc(t.body)}</pre>
+    <div id="summarySlot"></div>
     <div id="evidenceSlot"></div>
     <div style="margin-top:14px"><strong>Git Diff</strong><div id="diffSlot" class="muted">Loading diff...</div></div>`;
   document.getElementById("wideDrawer").onclick = toggleDrawerWide;
@@ -347,6 +465,8 @@ async function openDrawer(tid) {
   const dr = await fetch(`/api/task/${encodeURIComponent(tid)}/diff`);
   if (dr.ok && OPEN_TID === tid) {
     const dj = await dr.json();
+    const sum = document.getElementById("summarySlot");
+    if (sum) sum.innerHTML = dj.summary ? renderSummary(dj.summary) : "";
     const ev = document.getElementById("evidenceSlot");
     if (ev && dj.artifacts?.length) {
       LB_ITEMS = dj.artifacts;
@@ -367,24 +487,39 @@ async function openDrawer(tid) {
 
 function openNewTaskDrawer() {
   OPEN_TID = null;
+  const gateHint = DATA?.project?.require_ticket_review ? " (runs ticket review)" : "";
   document.getElementById("drawerBody").innerHTML = `
-    <div style="display:flex;align-items:center;margin-bottom:12px"><h2>New Task</h2><span class="spacer"></span><button class="btn" id="closeDrawer">Close</button></div>
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+      <h2 style="margin:0">New Task</h2><span class="spacer"></span>
+      <button class="btn" id="ntTemplate" type="button">Insert Template</button>
+      <button class="btn" id="closeDrawer">Close</button>
+    </div>
     <div style="display:grid;gap:10px">
       <input id="ntTitle" placeholder="Short title (e.g. Add retry backoff)">
       <input id="ntBrief" placeholder="Feature / Brief group (e.g. Core)">
-      <textarea id="ntBody" rows="8" placeholder="Acceptance criteria in plain words..."></textarea>
-      <label class="muted"><input type="checkbox" id="ntReady" style="width:auto" checked> Mark Ready immediately</label>
+      <textarea id="ntBody" rows="12" placeholder="${esc(TICKET_TEMPLATE)}"></textarea>
+      <label class="muted"><input type="checkbox" id="ntReady" style="width:auto" checked> Mark Ready immediately${gateHint}</label>
       <button class="btn primary" id="ntSave">Create Task</button>
     </div>`;
   setDrawerOpen(true);
   document.getElementById("closeDrawer").onclick = () => setDrawerOpen(false);
+  document.getElementById("ntTemplate").onclick = () => {
+    const el = document.getElementById("ntBody");
+    if (el && !el.value.trim()) el.value = TICKET_TEMPLATE;
+    el?.focus();
+  };
   document.getElementById("ntSave").onclick = async () => {
-    await post("/api/task/new", {
+    const res = await post("/api/task/new", {
       title: document.getElementById("ntTitle").value,
       brief: document.getElementById("ntBrief").value,
       body: document.getElementById("ntBody").value,
       ready: document.getElementById("ntReady").checked,
     });
+    if (!res.ok) return;
+    if (Array.isArray(res.data?.findings) && res.data.findings.length) {
+      alert(`Task ${res.data.id} saved as draft (ticket review findings):\n\n${formatFindings(res.data.findings)}`);
+      if (res.data.id) { openDrawer(res.data.id); return; }
+    }
     setDrawerOpen(false);
   };
 }
@@ -507,7 +642,11 @@ document.body.addEventListener("click", e => {
   if (act) {
     e.stopPropagation();
     if (act.dataset.act === "revert" && !confirm(`Revert merged commit for ${act.dataset.id}?`)) return;
-    post(`/api/task/${act.dataset.id}/${act.dataset.act}`);
+    post(`/api/task/${act.dataset.id}/${act.dataset.act}`).then(res => {
+      if (Array.isArray(res?.data?.findings) && res.data.findings.length && OPEN_TID !== act.dataset.id) {
+        openDrawer(act.dataset.id);
+      }
+    });
     return;
   }
   const row = e.target.closest("[data-open]");
