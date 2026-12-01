@@ -60,6 +60,12 @@
   .pill.draft, .pill.parked { background: var(--chip); color: var(--muted); }
   .pill.pass { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
   .pill.revise { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+  .pill.gate-visual { background: color-mix(in srgb, var(--purple) 22%, transparent); color: var(--purple); }
+  .pill.gate-protected { background: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--warn); }
+  .pill.gate-escalation { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
+  .pill.gate-manual { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+  .rc-card { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--panel2); }
+  .rc-card textarea { margin-top: 8px; resize: vertical; }
   .pr-link { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
   .findings-card { border-color: var(--warn); }
   .findings-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
@@ -223,7 +229,8 @@ async function refresh(force = false) {
   pb.textContent = DATA.project.paused ? "Paused (Resume)" : "Active (Pause)";
   pb.className = DATA.project.paused ? "btn warn" : "btn";
   render();
-  if (OPEN_TID && document.getElementById("drawer").classList.contains("open")) openDrawer(OPEN_TID);
+  const typingFeedback = document.activeElement?.id === "rcFeedback";
+  if (OPEN_TID && !typingFeedback && document.getElementById("drawer").classList.contains("open")) openDrawer(OPEN_TID);
 }
 
 function renderDiff(raw) {
@@ -321,6 +328,16 @@ function taskActions(t) {
   return btns.join(" ");
 }
 
+function gateBadgeHtml(t) {
+  if (t.status !== "needs-human") return "";
+  const raw = String(t.gate_reason || "").toLowerCase();
+  const reason = raw || (t.protected_paths?.length ? "protected" : (t.visual_gate_paths?.length || t.human_gate ? "visual" : ""));
+  if (!reason) return "";
+  const labels = { visual: "Visual / Feel", protected: "Protected", escalation: "Escalation", manual: "Manual" };
+  const cls = labels[reason] ? `gate-${reason}` : "gate-manual";
+  return `<span class="pill ${cls}">${esc(labels[reason] || reason)}</span>`;
+}
+
 function renderTaskRow(t) {
   return `<div class="row" data-open="${esc(t.id)}">
     <span class="id">${esc(t.id)}</span>
@@ -328,6 +345,7 @@ function renderTaskRow(t) {
       <div class="title">${esc(t.title)}</div>
       <div class="muted">${esc(t.note || t.brief)}${t.executed_by ? ` · ${esc(t.executed_by)}` : ""}</div>
     </div>
+    ${gateBadgeHtml(t)}
     <span class="pill ${esc(t.status)}">${t.live ? "● " : ""}${esc(t.status)}</span>
     ${prLinkHtml(t)}
     ${taskActions(t)}
@@ -406,6 +424,8 @@ function renderSystem() {
         <div class="muted" style="margin-top:4px">Branch: <strong>${esc(p.focus_branch)}</strong> · Concurrency: ${p.concurrency} · Review cap: ${p.review_max_rounds} rounds · Ticket review: ${p.require_ticket_review ? "required" : "optional"} · PR automation: ${p.pr_enabled ? "on" : "off"} · GPU checks: ${p.gpu_checks_enabled ? "on" : "off"}</div>
         <h2 style="margin-top:14px">Protected Paths (Require Your Approval)</h2>
         <pre>${esc(p.protected.join("\n") || "(none)")}</pre>
+        <h2 style="margin-top:14px">Visual / Feel Gate Paths (Needs You)</h2>
+        <pre>${esc((p.visual_gate_paths || []).join("\n") || "(none)")}</pre>
         <h2 style="margin-top:14px">Extensions</h2>
         <pre>${esc(Object.entries(p.extensions).map(([k,v]) => `${k} = ${v}`).join("\n") || "(none)")}</pre>
       </div>
@@ -457,7 +477,7 @@ async function openDrawer(tid) {
     : "";
   body.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      <span class="id">${esc(t.id)}</span><span class="pill ${esc(t.status)}">${esc(t.status)}</span>${trBadge}${prLinkHtml(t)}
+      <span class="id">${esc(t.id)}</span>${gateBadgeHtml(t)}<span class="pill ${esc(t.status)}">${esc(t.status)}</span>${trBadge}${prLinkHtml(t)}
       <span class="spacer"></span>
       <button class="btn" id="wideDrawer" title="Toggle wide review layout">${isWide ? "Narrow" : "Wide"}</button>
       <button class="btn" id="closeDrawer">Close</button>
@@ -465,10 +485,21 @@ async function openDrawer(tid) {
     <h2 style="margin-bottom:6px">${esc(t.title)}</h2>
     <div class="muted">Brief: ${esc(t.brief)} · Attempts: ${t.attempts} · Reviews: ${t.review_rounds} · Cost: $${(t.cost_usd||0).toFixed(2)}</div>
     <div class="muted" style="margin-bottom:10px">Builder: ${esc(t.executed_by || "—")} · Reviewer: ${esc(t.reviewed_by || "—")}</div>
-    ${t.protected_paths?.length ? `<div class="card" style="border-color:var(--bad)"><strong>Protected paths touched:</strong> ${esc(t.protected_paths.join(", "))}</div>` : ""}
+    ${t.protected_paths?.length ? `<div class="card" style="border-color:var(--warn)"><strong>Protected paths touched:</strong> ${esc(t.protected_paths.join(", "))}</div>` : ""}
+    ${t.visual_gate_paths?.length ? `<div class="card" style="border-color:var(--purple)"><strong>Visual / Feel paths touched:</strong> ${esc(t.visual_gate_paths.join(", "))}</div>` : ""}
+    ${t.human_feedback?.length ? `<div class="card"><strong>Director Feedback History (${t.human_feedback.length})</strong><ul class="findings-list">${t.human_feedback.map(f => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
     ${t.ticket_findings?.length ? `<div class="card findings-card"><strong>Ticket Review Findings (${t.ticket_findings.length})</strong><ul class="findings-list">${t.ticket_findings.map(f => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
     ${t.note ? `<div class="card"><strong>Status note:</strong> ${esc(t.note)}</div>` : ""}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px">${taskActions(t)}</div>
+    ${t.status === "needs-human" ? `<div class="card rc-card">
+      <strong>Request Changes</strong>
+      <div class="muted">Describe what to adjust. Your note is saved on the task and passed straight to the builder on the existing branch.</div>
+      <textarea id="rcFeedback" rows="3" placeholder="Describe what to change before approving (e.g. adjust layout, tighten timing, update visual evidence)..."></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn primary" id="rcRerunBtn" type="button">Send Back &amp; Re-run</button>
+        <button class="btn" id="rcReadyBtn" type="button">Send Back to Ready</button>
+      </div>
+    </div>` : ""}
     <strong>Acceptance Criteria</strong>
     <pre>${esc(t.body)}</pre>
     <div id="summarySlot"></div>
@@ -476,6 +507,17 @@ async function openDrawer(tid) {
     <div style="margin-top:14px"><strong>Git Diff</strong><div id="diffSlot" class="muted">Loading diff...</div></div>`;
   document.getElementById("wideDrawer").onclick = toggleDrawerWide;
   document.getElementById("closeDrawer").onclick = () => setDrawerOpen(false);
+  const sendChanges = async rerun => {
+    const el = document.getElementById("rcFeedback");
+    const feedback = (el?.value || "").trim();
+    if (!feedback) { alert("Enter your requested changes first."); el?.focus(); return; }
+    const res = await post(`/api/task/${encodeURIComponent(tid)}/request-changes`, { feedback, rerun });
+    if (res.ok && el) el.value = "";
+  };
+  const rcRerun = document.getElementById("rcRerunBtn");
+  const rcReady = document.getElementById("rcReadyBtn");
+  if (rcRerun) rcRerun.onclick = () => sendChanges(true);
+  if (rcReady) rcReady.onclick = () => sendChanges(false);
   const dr = await fetch(`/api/task/${encodeURIComponent(tid)}/diff`);
   if (dr.ok && OPEN_TID === tid) {
     const dj = await dr.json();
@@ -513,6 +555,7 @@ function openNewTaskDrawer() {
       <input id="ntBrief" placeholder="Feature / Brief group (e.g. Core)">
       <textarea id="ntBody" rows="12" placeholder="${esc(TICKET_TEMPLATE)}"></textarea>
       <label class="muted"><input type="checkbox" id="ntReady" style="width:auto" checked> Mark Ready immediately${gateHint}</label>
+      <label class="muted"><input type="checkbox" id="ntVisualGate" style="width:auto"> Require Visual / Feel human review before merging</label>
       <button class="btn primary" id="ntSave">Create Task</button>
     </div>`;
   setDrawerOpen(true);
@@ -528,6 +571,7 @@ function openNewTaskDrawer() {
       brief: document.getElementById("ntBrief").value,
       body: document.getElementById("ntBody").value,
       ready: document.getElementById("ntReady").checked,
+      human_gate: document.getElementById("ntVisualGate").checked ? "visual" : "",
     });
     if (!res.ok) return;
     if (Array.isArray(res.data?.findings) && res.data.findings.length) {

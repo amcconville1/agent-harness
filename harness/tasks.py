@@ -22,6 +22,7 @@ class Task:
     brief: str = ""
     depends_on: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    human_gate: str = ""
     body: str = ""
     path: Path | None = None
 
@@ -37,7 +38,10 @@ class TaskState:
     reviewed_by: str = ""
     landed_commit: str = ""
     note: str = ""
+    gate_reason: str = ""
     protected_paths: list[str] = field(default_factory=list)
+    visual_gate_paths: list[str] = field(default_factory=list)
+    human_feedback: list[str] = field(default_factory=list)
     cost_usd: float = 0.0
     ticket_review: str = ""
     ticket_digest: str = ""
@@ -57,7 +61,10 @@ class TaskState:
             "reviewed_by": self.reviewed_by,
             "landed_commit": self.landed_commit,
             "note": self.note,
+            "gate_reason": self.gate_reason,
             "protected_paths": list(self.protected_paths),
+            "visual_gate_paths": list(self.visual_gate_paths),
+            "human_feedback": list(self.human_feedback),
             "cost_usd": round(self.cost_usd, 4),
             "ticket_review": self.ticket_review,
             "ticket_digest": self.ticket_digest,
@@ -79,7 +86,10 @@ class TaskState:
             reviewed_by=str(data.get("reviewed_by", "")),
             landed_commit=str(data.get("landed_commit", "")),
             note=str(data.get("note", "")),
+            gate_reason=str(data.get("gate_reason", "")),
             protected_paths=list(data.get("protected_paths", [])),
+            visual_gate_paths=list(data.get("visual_gate_paths", [])),
+            human_feedback=list(data.get("human_feedback", [])),
             cost_usd=float(data.get("cost_usd", 0.0)),
             ticket_review=str(data.get("ticket_review", "")),
             ticket_digest=str(data.get("ticket_digest", "")),
@@ -105,12 +115,18 @@ def parse_task_file(path: Path) -> Task:
     body = text[end + 5 :].strip()
     tid = str(meta.get("id") or path.stem)
     title = str(meta.get("title") or tid)
+    raw_gate = meta.get("human_gate", "")
+    if isinstance(raw_gate, bool):
+        human_gate = "visual" if raw_gate else ""
+    else:
+        human_gate = str(raw_gate or "").strip().lower()
     return Task(
         id=tid,
         title=title,
         brief=str(meta.get("brief", "")),
         depends_on=[str(d) for d in meta.get("depends_on", [])],
         checks=[str(c) for c in meta.get("checks", [])],
+        human_gate=human_gate,
         body=body,
         path=path,
     )
@@ -188,6 +204,7 @@ def task_digest(task: Task) -> str:
             "brief": task.brief,
             "depends_on": task.depends_on,
             "checks": task.checks,
+            "human_gate": task.human_gate,
             "body": task.body.strip(),
         },
         sort_keys=True,
@@ -241,6 +258,7 @@ def create_task(
     body: str = "",
     depends_on: list[str] | None = None,
     checks: list[str] | None = None,
+    human_gate: str = "",
 ) -> Task:
     tasks_dir.mkdir(parents=True, exist_ok=True)
     tid = next_task_id(tasks_dir)
@@ -248,11 +266,13 @@ def create_task(
     deps = json.dumps(depends_on or [])
     chks = json.dumps(checks or [])
     brief_line = f'brief = {json.dumps(brief)}\n' if brief else ""
+    gate_line = f'human_gate = {json.dumps(human_gate.strip().lower())}\n' if human_gate.strip() else ""
     content = (
         "+++\n"
         f'id = {json.dumps(tid)}\n'
         f'title = {json.dumps(title)}\n'
         f"{brief_line}"
+        f"{gate_line}"
         f"depends_on = {deps}\n"
         f"checks = {chks}\n"
         "+++\n\n"
@@ -311,6 +331,11 @@ def render_pr_summary(
         notes.append(
             f"- Touches protected paths: {', '.join(f'`{p}`' for p in prot)} "
             f"(approve via Mission Control or `harness task approve {task.id}`)."
+        )
+    if st.visual_gate_paths:
+        notes.append(
+            f"- Touches visual/feel paths: {', '.join(f'`{p}`' for p in st.visual_gate_paths)} "
+            f"(review visual evidence on Mission Control or `harness task approve {task.id}`)."
         )
     if st.landed_commit:
         notes.append(

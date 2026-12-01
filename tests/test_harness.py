@@ -749,3 +749,236 @@ subprocess.run(["git", "commit", "-m", "feat: env verified"], check=True)
     st = run_task(cfg, task)
     assert st.status == "done"
     assert (repo / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 99"
+
+
+def test_visual_gate_paths_and_task_human_gate_pause_while_mechanical_auto_merges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    builder = tmp_path / "tier_builder.py"
+    builder.write_text(
+        """
+import os, subprocess, sys
+from pathlib import Path
+
+mode = os.environ.get("TIER_MODE", "mechanical")
+if mode == "visual":
+    Path("assets").mkdir(exist_ok=True)
+    Path("assets/hero.scene").write_text("pose=1\\n", encoding="utf-8")
+elif mode == "protected":
+    Path("protected_doc.md").write_text("policy\\n", encoding="utf-8")
+    Path("assets").mkdir(exist_ok=True)
+    Path("assets/hero.scene").write_text("pose=2\\n", encoding="utf-8")
+elif mode == "mechanical2":
+    Path("app.py").write_text("VALUE = 43\\n", encoding="utf-8")
+else:
+    Path("app.py").write_text("VALUE = 42\\n", encoding="utf-8")
+subprocess.run(["git", "add", "-A"], check=True)
+subprocess.run(["git", "commit", "-m", f"feat: {mode}"], check=True)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    _, reviewer = _write_mock_scripts(tmp_path)
+    _write_harness_toml(repo, builder, reviewer)
+    toml = (repo / "harness.toml").read_text(encoding="utf-8")
+    toml = toml.replace(
+        "require_different = true",
+        'require_different = true\nvisual_gate_paths = ["assets/**", "scenes/**"]',
+    )
+    (repo / "harness.toml").write_text(toml, encoding="utf-8")
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "chore: configure visual_gate_paths")
+
+    cfg = load_config(repo)
+    assert cfg.visual_gate_paths == ("assets/**", "scenes/**")
+    monkeypatch.setenv("MOCK_REVIEW_MODE", "pass")
+
+    # Tier 1: mechanical diff auto-merges cleanly
+    monkeypatch.setenv("TIER_MODE", "mechanical")
+    t1 = create_task(cfg.tasks_path, "Mechanical fix")
+    s1 = run_task(cfg, t1)
+    assert s1.status == "done"
+    assert s1.gate_reason == ""
+    assert (repo / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 42"
+
+    # Tier 2 (glob): visual_gate_paths pauses with gate_reason == "visual"
+    monkeypatch.setenv("TIER_MODE", "visual")
+    t2 = create_task(cfg.tasks_path, "Visual tweak")
+    s2 = run_task(cfg, t2)
+    assert s2.status == "needs-human"
+    assert s2.gate_reason == "visual"
+    assert s2.visual_gate_paths == ["assets/hero.scene"]
+    assert not (repo / "assets" / "hero.scene").exists()
+
+    # Tier 2 (ticket flag): human_gate = "visual" pauses even on a mechanical file
+    monkeypatch.setenv("TIER_MODE", "mechanical2")
+    t3 = create_task(cfg.tasks_path, "Feel tweak flagged on ticket", human_gate="visual")
+    s3 = run_task(cfg, t3)
+    assert s3.status == "needs-human"
+    assert s3.gate_reason == "visual"
+
+    # Tier 3: protected takes precedence over visual when both match
+    monkeypatch.setenv("TIER_MODE", "protected")
+    t4 = create_task(cfg.tasks_path, "Both protected and visual")
+    s4 = run_task(cfg, t4)
+    assert s4.status == "needs-human"
+    assert s4.gate_reason == "protected"
+    assert "protected_doc.md" in s4.protected_paths
+
+
+def test_board_request_changes_records_feedback_and_reruns_with_prompt_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from http.server import ThreadingHTTPServer
+    import time
+
+    repo = _init_repo(tmp_path / "repo")
+    builder = tmp_path / "feedback_builder.py"
+    builder.write_text(
+        """
+import subprocess, sys
+from pathlib import Path
+
+prompt = Path(sys.argv[1]).read_text(encoding="utf-8")
+if "LOWER_ARC_TOKEN" in prompt:
+    Path("app.py").write_text("VALUE = 77\\n", encoding="utf-8")
+else:
+    Path("assets").mkdir(exist_ok=True)
+    Path("assets/clip.scene").write_text("v1\\n", encoding="utf-8")
+subprocess.run(["git", "add", "-A"], check=True)
+st = subprocess.run(["git", "diff", "--cached", "--quiet"])
+if st.returncode != 0:
+    subprocess.run(["git", "commit", "-m", "feat: feedback iteration"], check=True)
+else:
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "chore: noop"], check=True)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    _, reviewer = _write_mock_scripts(tmp_path)
+    _write_harness_toml(repo, builder, reviewer)
+    toml = (repo / "harness.toml").read_text(encoding="utf-8")
+    toml = toml.replace(
+        "require_different = true",
+        'require_different = true\nvisual_gate_paths = ["assets/**"]',
+    )
+    (repo / "harness.toml").write_text(toml, encoding="utf-8")
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "chore: add visual_gate_paths")
+
+    cfg = load_config(repo)
+    monkeypatch.setenv("MOCK_REVIEW_MODE", "pass")
+
+    # Initial run pauses on visual gate
+    task = create_task(cfg.tasks_path, "Visual task needing revision")
+    st1 = run_task(cfg, task)
+    assert st1.status == "needs-human"
+    assert st1.gate_reason == "visual"
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg))
+    port = server.server_address[1]
+    cfg_port = type(cfg)(**{**cfg.__dict__, "board_port": port})
+    server.RequestHandlerClass = make_handler(cfg_port)
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _post(path: str, payload: dict | None = None) -> dict:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=json.dumps(payload or {}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        # Empty feedback rejected
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"/api/task/{task.id}/request-changes", {"feedback": "   ", "rerun": False})
+        assert exc.value.code == 400
+
+        # Valid feedback with rerun=True preserves worktree and passes feedback to builder
+        res = _post(
+            f"/api/task/{task.id}/request-changes",
+            {"feedback": "Apply LOWER_ARC_TOKEN to fix pose", "rerun": True},
+        )
+        assert res["ok"] is True
+        assert res["rerun"] is True
+
+        # Wait for rerun to finish (still touches assets/clip.scene so pauses again at visual gate with updated app.py!)
+        deadline = time.time() + 15.0
+        wt = cfg_port.resolved_worktree_dir / task.id
+        while time.time() < deadline:
+            cur = load_state(cfg_port.state_path, task.id)
+            if cur.status == "needs-human" and (wt / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 77":
+                break
+            time.sleep(0.1)
+
+        cur = load_state(cfg_port.state_path, task.id)
+        assert cur.status == "needs-human"
+        assert cur.gate_reason == "visual"
+        assert cur.human_feedback == ["Apply LOWER_ARC_TOKEN to fix pose"]
+        assert (wt / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 77"
+
+        # Approve & merge clears gate_reason and lands updated branch
+        app_res = _post(f"/api/task/{task.id}/approve")
+        assert app_res["ok"] is True
+        final = load_state(cfg_port.state_path, task.id)
+        assert final.status == "done"
+        assert final.gate_reason == ""
+        assert final.visual_gate_paths == []
+        assert (repo / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 77"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_task_land_auto_merges_mechanical_and_pauses_visual_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness import cli
+    from harness.git_ops import ensure_worktree
+
+    repo = _init_repo(tmp_path / "repo")
+    builder, reviewer = _write_mock_scripts(tmp_path)
+    _write_harness_toml(repo, builder, reviewer)
+    toml = (repo / "harness.toml").read_text(encoding="utf-8")
+    toml = toml.replace(
+        "require_different = true",
+        'require_different = true\nvisual_gate_paths = ["assets/**"]',
+    )
+    (repo / "harness.toml").write_text(toml, encoding="utf-8")
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "chore: configure visual gate")
+
+    cfg = load_config(repo)
+    monkeypatch.setenv("MOCK_REVIEW_MODE", "pass")
+
+    # Pre-built Tier 1 worktree auto-merges via `harness task land`
+    t1 = create_task(cfg.tasks_path, "Prebuilt mechanical fix")
+    wt1, _ = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, t1.id, cfg.focus_branch)
+    (wt1 / "app.py").write_text("VALUE = 55\n", encoding="utf-8")
+    git(wt1, "add", "app.py")
+    git(wt1, "commit", "-m", "feat: prebuilt value")
+
+    rc1 = cli.main(["--project", str(repo), "task", "land", t1.id])
+    assert rc1 == 0
+    assert load_state(cfg.state_path, t1.id).status == "done"
+    assert (repo / "app.py").read_text(encoding="utf-8").strip() == "VALUE = 55"
+
+    # Pre-built Tier 2 worktree pauses at needs-human with gate_reason == "visual"
+    t2 = create_task(cfg.tasks_path, "Prebuilt visual tweak")
+    wt2, _ = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, t2.id, cfg.focus_branch)
+    (wt2 / "assets").mkdir(exist_ok=True)
+    (wt2 / "assets" / "pose.scene").write_text("ok\n", encoding="utf-8")
+    git(wt2, "add", "assets/pose.scene")
+    git(wt2, "commit", "-m", "feat: prebuilt visual")
+
+    rc2 = cli.main(["--project", str(repo), "task", "land", t2.id])
+    assert rc2 == 1
+    st2 = load_state(cfg.state_path, t2.id)
+    assert st2.status == "needs-human"
+    assert st2.gate_reason == "visual"
+    assert st2.visual_gate_paths == ["assets/pose.scene"]

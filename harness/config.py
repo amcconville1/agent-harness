@@ -50,6 +50,7 @@ class HarnessConfig:
     tiers: dict[str, TierTarget] = field(default_factory=dict)
     review_max_rounds: int = 3
     review_require_different: bool = True
+    visual_gate_paths: tuple[str, ...] = ()
     ticket_rules: str = ""
     require_ticket_review: bool = False
     ticket_review_max_rounds: int = 2
@@ -190,6 +191,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         tiers=tiers,
         review_max_rounds=max(1, int(review.get("max_rounds", 3))),
         review_require_different=bool(review.get("require_different", True)),
+        visual_gate_paths=tuple(str(p) for p in review.get("visual_gate_paths", [])),
         ticket_rules=str(review.get("ticket_rules", "")),
         require_ticket_review=bool(review.get("require_ticket_review", False)),
         ticket_review_max_rounds=max(1, int(review.get("ticket_max_rounds", 2))),
@@ -232,6 +234,8 @@ gpu_checks_enabled = false
 [review]
 max_rounds = 3
 require_different = true
+# Globs that pause for visual/feel review in Mission Control after automated checks + review pass.
+# visual_gate_paths = ["assets/**", "scenes/**"]
 require_ticket_review = false
 ticket_max_rounds = 2
 auto_revise_ticket = false
