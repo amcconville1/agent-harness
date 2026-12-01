@@ -334,6 +334,7 @@
         <span style="font-size:13px; font-weight:700; color:var(--muted)">Scenario:</span>
         <button class="btn active" data-sim="happy">Happy Path (Auto-Merge)</button>
         <button class="btn" data-sim="ticket_revise">Ticket Review → Auto-Revise</button>
+        <button class="btn" data-sim="pr_lifecycle">PR Lifecycle (gh Draft → Merge)</button>
         <button class="btn" data-sim="review_fix">Reviewer Finds Bug → Builder Fixes</button>
         <button class="btn" data-sim="protected">Touches Protected File (Needs You)</button>
         <button class="btn" data-sim="check_fail">Fast Checks Batch &amp; Retry</button>
@@ -551,6 +552,36 @@ const SCENARIOS = {
       log: "[ticket] round 2/2 -> VERDICT: PASS (digest 8a3f9c12)\n[state]  T-001 -> ready (ready for `harness run T-001`)"
     }
   ],
+  pr_lifecycle: [
+    {
+      stage: 0, state: "is-active",
+      title: "Opt-In PR Mode Enabled ([pr].enabled = true)",
+      desc: "When [pr].enabled = true in harness.toml, `harness doctor` verifies the `gh` CLI is installed and authenticated (`gh auth login`). Local fast-forward mode remains the default when disabled.",
+      rule: "Zero extra Python dependencies: uses the standard `gh` CLI through thin subprocess wrappers in harness/pr_ops.py.",
+      log: "$ harness doctor\n[pr] gh: OK (authenticated)\n[pr] mode=enabled draft=true auto_merge=true method=squash"
+    },
+    {
+      stage: 3, state: "is-active",
+      title: "Checks Green → Push Branch & Open Draft PR",
+      desc: "After builder commits and checks pass, loop.py writes .harness/summaries/T-001.md, pushes task/T-001 with --force-with-lease, and opens a Draft PR using the summary file as --body-file.",
+      rule: "Every review-fix round updates the same PR cleanly via `gh pr edit` instead of opening duplicate PRs.",
+      log: "[summary] wrote .harness/summaries/T-001.md\n[git]     push -u origin task/T-001 --force-with-lease\n[pr]      gh pr create --base main --head task/T-001 --body-file .harness/summaries/T-001.md --draft\n[event]   pr.created -> https://github.com/org/repo/pull/42"
+    },
+    {
+      stage: 4, state: "is-active",
+      title: "Cross-Model Review Passes → Mark PR Ready",
+      desc: "Once the read-only reviewer outputs VERDICT: PASS, loop.py refreshes .harness/summaries/T-001.md, updates the PR body, and runs `gh pr ready`.",
+      rule: "Human reviewers and Mission Control immediately get a clickable `PR #42` link backed by the two-part summary.",
+      log: "[review]  round 1/3 -> VERDICT: PASS\n[pr]      gh pr edit https://github.com/org/repo/pull/42 --body-file .harness/summaries/T-001.md\n[pr]      gh pr ready https://github.com/org/repo/pull/42\n[event]   pr.ready"
+    },
+    {
+      stage: 6, state: "is-done",
+      title: "Gate → Auto-Merge PR (or Pause in needs-human)",
+      desc: "If no protected paths match and pr.auto_merge = true, loop.py runs `gh pr merge --squash --delete-branch` and cleans the worktree. Otherwise it pauses in needs-human with the PR link until you click Approve or run `harness task approve T-001`.",
+      rule: "Set `pr.auto_merge = false` anytime to require human review on every ready PR while still automating draft, checks, and cross-review.",
+      log: "[pr]      gh pr merge https://github.com/org/repo/pull/42 --squash --delete-branch\n[event]   pr.merged · task.done\n[clean]   removed ../acme-api-worktrees/T-001"
+    }
+  ],
   review_fix: [
     {
       stage: 2, state: "is-active",
@@ -642,10 +673,10 @@ const MODULES = [
     summary: "Loads and validates one `harness.toml` from any target git repo. Zero hardcoded project or vendor paths.",
     owns: [
       "Finds `harness.toml` walking upward from cwd (or `--project`)",
-      "Parses `[project]`, `[protected]`, `[loop]` + `[loop.env]`, `[review]` (including `ticket_max_rounds` and `auto_revise_ticket`), `[runners.*]`, `[tiers.*]`, `[[checks]]`, `[extensions]`",
+      "Parses `[project]`, `[protected]`, `[loop]` + `[loop.env]`, `[review]`, opt-in `[pr]`, `[runners.*]`, `[tiers.*]`, `[[checks]]`, `[extensions]`",
       "Exposes `summaries_path` (`.harness/summaries`) and `STARTER_TOML` for `harness init`"
     ],
-    snippet: `[review]\nmax_rounds = 3\nrequire_different = true\nrequire_ticket_review = true\nticket_max_rounds = 2\nauto_revise_ticket = true`
+    snippet: `[review]\nmax_rounds = 3\nrequire_ticket_review = true\nticket_max_rounds = 2\nauto_revise_ticket = true\n\n[pr]\nenabled = false  # opt-in gh PR lifecycle\ndraft = true\nauto_merge = true\nmerge_method = "squash"`
   },
   {
     file: "harness/runners.py", loc: "Python · stdlib", tag: "purple", role: "Vendor Adapter",
@@ -669,73 +700,83 @@ const MODULES = [
   },
   {
     file: "harness/git_ops.py", loc: "Python · stdlib", tag: "amber", role: "Git Safety Boundary",
-    summary: "Handles isolated worktrees, protected-path globs, serialized merge locks, rebase + fast-forward merge, and revert.",
+    summary: "Handles isolated worktrees, branch pushes, protected-path globs, serialized merge locks, rebase + fast-forward merge, and revert.",
     owns: [
       "Creates `task/<id>` worktrees outside your main checkout and deletes them cleanly after merge",
-      "`merge_lock()` serializes rebase -> post-rebase verify -> fast-forward across concurrent workers",
-      "Matches changed files against `[protected].paths` and supports one-command `revert_commit()`"
+      "`push_branch()` pushes `task/<id>` with `--force-with-lease` when `[pr].enabled = true`",
+      "`merge_lock()` serializes rebase -> post-rebase verify -> fast-forward; `match_protected()` guards `[protected].paths`"
     ],
-    snippet: `ensure_worktree() -> ../<proj>-worktrees/T-001\nmatch_protected() -> pauses if protected glob hit\nmerge_lock()      -> serializes rebase + verify + ff\nremove_worktree() -> zero leftover folders`
+    snippet: `ensure_worktree() -> ../<proj>-worktrees/T-001\npush_branch()     -> git push -u origin task/T-001 --force-with-lease\nmatch_protected() -> pauses if protected glob hit\nmerge_lock()      -> serializes rebase + verify + ff`
+  },
+  {
+    file: "harness/pr_ops.py", loc: "Python · stdlib", tag: "purple", role: "PR Lifecycle Adapter",
+    summary: "Opt-in GitHub PR lifecycle wrapper over the `gh` CLI (`[pr].enabled = true`; requires one-time `gh auth login`, verified by `harness doctor`).",
+    owns: [
+      "`pr_available()` & `pr_auth_status()` check `gh` availability and login state for `harness doctor`",
+      "`create_pr()` and `update_pr()` pass `.harness/summaries/<id>.md` directly via `--body-file`",
+      "`mark_pr_ready()` promotes draft PRs after code review passes; `merge_pr()` runs `gh pr merge --<method> [--delete-branch]`"
+    ],
+    snippet: `gh auth status\ngh pr create --base main --head task/T-001 --body-file .harness/summaries/T-001.md --draft\ngh pr edit <url> --body-file .harness/summaries/T-001.md\ngh pr ready <url>\ngh pr merge <url> --squash --delete-branch`
   },
   {
     file: "harness/loop.py", loc: "Python · stdlib", tag: "blue", role: "Orchestration Engine",
-    summary: "The full ticket review/revise -> build -> batched checks -> cross-model review -> PR summary -> post-rebase verify -> merge loop.",
+    summary: "The full ticket review/revise -> build -> batched checks -> cross-model review -> PR summary / PR lifecycle -> merge loop.",
     owns: [
       "`review_ticket()` + `review_and_revise_ticket()` loop up to `ticket_max_rounds`; `tick_once()` auto-advances passing `draft` tasks to `ready` when enabled",
-      "Batches `continue_on_fail = true` fast check failures with head+tail trimming",
-      "Enforces cross-model review, blocker-only re-reviews, PR summary writing (`.harness/summaries/<id>.md`), and post-rebase check re-runs"
+      "Writes `.harness/summaries/<id>.md`; when `[pr].enabled = true`, opens/updates Draft PR, marks Ready after review, and auto-merges or pauses in `needs-human` with the PR URL",
+      "Enforces cross-model review, blocker-only re-reviews, and post-rebase check re-runs in default local fast-forward mode"
     ],
-    snippet: `1. review_and_revise_ticket() (<= ticket_max_rounds)\n2. run_agent(build_tier) + run_project_checks()\n3. run_agent(review_tier, readonly=True) (<= max_rounds)\n4. save_pr_summary() -> .harness/summaries/<id>.md\n5. match_protected() -> merge_lock -> rebase -> ff-merge`
+    snippet: `1. review_and_revise_ticket() (<= ticket_max_rounds)\n2. build + run_project_checks() -> save_pr_summary()\n3. [if pr.enabled] push_branch + create_pr/update_pr\n4. cross-model review (<= max_rounds) -> [if pr.enabled] mark_pr_ready\n5. protected/auto_merge gate -> gh pr merge OR rebase + ff-merge`
   },
   {
     file: "harness/board.py", loc: "Python · stdlib", tag: "blue", role: "Mission Control API",
     summary: "Zero-dependency localhost HTTP server (`127.0.0.1:8765`) serving overview JSON, diffs, PR summaries, artifacts, and safe POST actions.",
     owns: [
-      "GET `/api/overview` (including `project.require_ticket_review`), `/api/task/<id>/diff` (including `summary` from `.harness/summaries/<id>.md`), and allowlisted `/api/task/<id>/artifacts/<name>`",
-      "POST `/api/pause`, `/api/task/new`, `/api/task/<id>/{review-ticket,ready,run,approve,park,revert}` with concrete ticket findings",
+      "GET `/api/overview` (including `project.require_ticket_review` & `project.pr_enabled`), `/api/task/<id>/diff` (including `summary`), and allowlisted artifacts",
+      "POST `/api/task/<id>/approve` merges via `pr_ops.merge_pr()` when PR-backed, or local fast-forward otherwise",
       "Strict same-origin `Origin` header check refuses cross-site or forged POSTs (HTTP 403)"
     ],
-    snippet: `GET  /api/overview              -> live snapshot + review flags\nGET  /api/task/T-001/diff       -> diff + PR summary + artifacts\nPOST /api/task/T-001/review-ticket -> pre-build spec check\nPOST /api/task/T-001/approve    -> rebase + merge + clean`
+    snippet: `GET  /api/overview                 -> live snapshot + pr_enabled\nGET  /api/task/T-001/diff          -> diff + PR summary + artifacts\nPOST /api/task/T-001/review-ticket -> pre-build spec check\nPOST /api/task/T-001/approve       -> merge PR (or ff) + clean`
   },
   {
     file: "harness/static/index.html", loc: "Single-file UI", tag: "good", role: "3-Page Web UI",
     summary: "Single-file dark/light responsive dashboard with zero CDN dependencies and XSS-safe rendering.",
     owns: [
       "Tab 1 — Mission Control: KPI strip, Needs You queue, brief progress bars, and live pipeline columns",
-      "Tab 2 — Tasks: `Review Ticket` button on drafts, ticket-review badge & findings card, collapsible two-part PR / Change Summary, git diff, and media lightbox",
-      "Tab 3 — System: runner availability, capability tiers, protected paths, configured checks, and recent events"
+      "Tab 2 — Tasks: `Review Ticket` action, ticket badge/findings, safe external `PR #N` link (`^https?://` validated), collapsible two-part PR Summary, diff, and media lightbox",
+      "Tab 3 — System: runner availability, capability tiers, PR automation status (`on`/`off`), protected paths, checks, and recent events"
     ],
-    snippet: `3 pages: [Mission Control]  [Tasks]  [System]\nTask drawer:\n  - Ticket badge + findings card\n  - Two-part PR / Change Summary (collapsible Agent Context)\n  - Syntax-colored diff + full-screen media lightbox`
+    snippet: `3 pages: [Mission Control]  [Tasks]  [System]\nTask drawer:\n  - Ticket badge + findings card + clickable PR #N link\n  - Two-part PR / Change Summary (collapsible Agent Context)\n  - Syntax-colored diff + full-screen media lightbox`
   },
   {
     file: "harness/cli.py", loc: "Python · stdlib", tag: "purple", role: "Human & Automation CLI",
     summary: "Clean CLI installed on PATH as `harness`.",
     owns: [
-      "`init`, `doctor`, `status`, `task (new [--review]|list|review [--revise]|ready|approve|park)`",
-      "`run <id>`, `tick`, `pause`, `resume`, `revert <id>`, `board`",
-      "Actionable error handling for missing config, git errors, or ticket findings"
+      "`init`, `doctor` (checks runners + `gh auth status` when `[pr].enabled`), `status`, `task (new [--review]|list|review [--revise]|ready|approve|park)`",
+      "`task approve` merges PR via `gh pr merge` when PR-backed, or local fast-forward otherwise",
+      "`run <id>`, `tick`, `pause`, `resume`, `revert <id>`, `board`"
     ],
-    snippet: `harness task new "Add retry backoff" --review\nharness task review T-001 --revise\nharness run T-001\nharness board`
+    snippet: `harness doctor                    # checks runners + gh auth status\nharness task new "Add backoff" --review\nharness task review T-001 --revise\nharness run T-001`
   },
   {
     file: "docs/templates/ & docs/review-rubrics.md", loc: "Markdown docs", tag: "amber", role: "Templates & Rubrics",
     summary: "Canonical templates and reviewer rubrics shared by humans, builders, ticket reviewers, and code reviewers.",
     owns: [
       "`docs/templates/ticket.md` — two-part ticket template, checklist, and filled example",
-      "`docs/templates/pr.md` — two-part PR / change summary template (`.harness/summaries/<id>.md`)",
+      "`docs/templates/pr.md` — two-part PR / change summary template (`.harness/summaries/<id>.md`, also used as `gh --body-file`)",
       "`docs/review-rubrics.md` — side-by-side Ticket Reviewer vs. Code Reviewer criteria, categories, and verdicts"
     ],
-    snippet: `docs/\n  templates/ticket.md   # Human top + collapsible Agent Context\n  templates/pr.md       # .harness/summaries/<id>.md format\n  review-rubrics.md     # VERDICT: PASS | REVISE | FIX`
+    snippet: `docs/\n  templates/ticket.md   # Human top + collapsible Agent Context\n  templates/pr.md       # .harness/summaries/<id>.md + gh --body-file\n  review-rubrics.md     # VERDICT: PASS | REVISE | FIX`
   },
   {
     file: "tests/", loc: "Pytest suite", tag: "good", role: "End-to-End Test Suite",
-    summary: "Fast tests (`test_harness.py`, `test_workflow_v2.py`, `test_board_ui.py`) using temp git repos and a Python mock shell runner — zero LLM spend.",
+    summary: "Fast tests (`test_harness.py`, `test_workflow_v2.py`, `test_board_ui.py`, `test_pr_lifecycle.py`) using temp git repos and mock CLIs — zero LLM or network spend.",
     owns: [
       "Verifies argv building for all built-in runners, Claude JSON cost unwrapping, and template validation",
-      "Tests ticket review & auto-revise loop, `tick` draft->ready advancement, PR summary writing, review-fix-merge, protected paths, and post-rebase verification",
-      "Starts a real HTTP board server to test `/api/overview`, diff + PR summary serving, `review-ticket`, and same-origin 403 guard"
+      "Tests ticket review & auto-revise loop, `tick` advancement, PR summary writing, and full mock-`gh` PR lifecycle (draft -> edit -> ready -> merge / needs-human)",
+      "Starts a real HTTP board server to test `/api/overview`, diff + PR summary serving, `PR #N` XSS safety, PR-backed approve, and same-origin 403 guard"
     ],
-    snippet: `$ pytest -q\ntests/test_harness.py      # core loop, git, runners, board\ntests/test_workflow_v2.py  # ticket revise loop + PR summaries\ntests/test_board_ui.py     # board API + UI summary/findings`
+    snippet: `$ pytest -q\ntests/test_harness.py       # core loop, git, runners, board\ntests/test_workflow_v2.py   # ticket revise loop + PR summaries\ntests/test_pr_lifecycle.py  # opt-in gh PR draft -> ready -> merge\ntests/test_board_ui.py      # board API + UI summary/PR links`
   }
 ];
 

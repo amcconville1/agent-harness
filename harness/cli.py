@@ -10,12 +10,14 @@ from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
 from .git_ops import GitError, current_branch, rebase_and_fast_forward, remove_worktree, revert_commit
 from .loop import review_and_revise_ticket, review_ticket, run_task, tick_once
+from .pr_ops import merge_pr, pr_auth_status, pr_available
 from .runners import runner_available
 from .tasks import (
     create_task,
     is_paused,
     list_tasks,
     load_state,
+    log_event,
     save_state,
     set_paused,
     ticket_review_current,
@@ -50,6 +52,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name, target in cfg.tiers.items():
         print(f"  - {name:10s} -> {target.runner} / {target.model}")
     print(f"Checks: {len(cfg.checks)} configured (GPU checks {'on' if cfg.gpu_checks_enabled else 'off'})")
+    if cfg.pr_enabled:
+        if not pr_available(cfg):
+            print(f"PR provider: {cfg.pr_command}: missing")
+        else:
+            authed, _detail = pr_auth_status(cfg)
+            status = "OK (authenticated)" if authed else f"not logged in — run `{cfg.pr_command} auth login`"
+            print(f"PR provider: {cfg.pr_command}: {status}")
     return 0
 
 
@@ -156,6 +165,29 @@ def cmd_task(args: argparse.Namespace) -> int:
     if args.task_cmd == "approve":
         st = load_state(cfg.state_path, args.id)
         wt = cfg.resolved_worktree_dir / args.id
+        if cfg.pr_enabled and st.pr_url:
+            merged_pr = merge_pr(cfg, st.pr_url)
+            if not merged_pr.ok:
+                print(f"{args.id}: PR merge failed: {merged_pr.error}")
+                return 1
+            st.status = "done"
+            st.protected_paths = []
+            label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
+            st.note = f"Approved & merged {label}"
+            save_state(cfg.state_path, st)
+            log_event(
+                cfg.state_path,
+                "pr.merged",
+                task=args.id,
+                url=st.pr_url,
+                number=st.pr_number,
+                method=cfg.pr_merge_method,
+            )
+            log_event(cfg.state_path, "task.done", task=args.id, pr_url=st.pr_url, pr_number=st.pr_number)
+            if wt.exists():
+                remove_worktree(cfg.root, wt)
+            print(f"{args.id}: merged {label} ({st.pr_url})")
+            return 0
         if not st.branch or not wt.exists():
             print(f"{args.id}: no active worktree to approve/merge.")
             return 1

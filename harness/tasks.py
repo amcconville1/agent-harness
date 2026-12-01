@@ -42,6 +42,8 @@ class TaskState:
     ticket_review: str = ""
     ticket_digest: str = ""
     ticket_findings: list[str] = field(default_factory=list)
+    pr_url: str = ""
+    pr_number: str = ""
     updated_at: str = ""
 
     def to_dict(self) -> dict:
@@ -60,6 +62,8 @@ class TaskState:
             "ticket_review": self.ticket_review,
             "ticket_digest": self.ticket_digest,
             "ticket_findings": list(self.ticket_findings),
+            "pr_url": self.pr_url,
+            "pr_number": self.pr_number,
             "updated_at": self.updated_at,
         }
 
@@ -80,6 +84,8 @@ class TaskState:
             ticket_review=str(data.get("ticket_review", "")),
             ticket_digest=str(data.get("ticket_digest", "")),
             ticket_findings=list(data.get("ticket_findings", [])),
+            pr_url=str(data.get("pr_url", "")),
+            pr_number=str(data.get("pr_number", "")),
             updated_at=str(data.get("updated_at", "")),
         )
 
@@ -340,6 +346,11 @@ def render_pr_summary(
         f"- Status: `{st.status}`",
         f"- Branch: `{st.branch or '(none)'}` -> `{focus_branch}`",
         f"- Landed commit: `{st.landed_commit}`" if st.landed_commit else "- Landed commit: pending",
+        *(
+            [f"- PR: {st.pr_url}" + (f" (#{st.pr_number})" if st.pr_number else "")]
+            if st.pr_url
+            else []
+        ),
         f"- Builder: `{st.executed_by or '(none)'}`",
         f"- Reviewer: `{st.reviewed_by or '(none)'}`",
         f"- Attempts: `{st.attempts}` | Review rounds: `{st.review_rounds}` | Cost: `${st.cost_usd:.4f}`",
