@@ -179,6 +179,11 @@ def rebase_and_fast_forward(repo: Path, wt: Path, branch: str, focus_branch: str
     return fast_forward(repo, wt, branch, focus_branch)
 
 
+def push_branch(wt: Path, remote: str, branch: str) -> None:
+    """Push a task branch to the configured remote using force-with-lease."""
+    git(wt, "push", "-u", remote, branch, "--force-with-lease")
+
+
 def revert_commit(repo: Path, focus_branch: str, sha: str) -> str:
     """Revert a landed commit on focus_branch and return the new commit SHA."""
     if current_branch(repo) != focus_branch:

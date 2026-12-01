@@ -19,9 +19,11 @@ from .git_ops import (
     is_clean,
     match_protected,
     merge_lock,
+    push_branch,
     rebase_onto,
     remove_worktree,
 )
+from .pr_ops import create_pr, mark_pr_ready, merge_pr, update_pr
 from .runners import RunResult, run_agent
 from .tasks import (
     Task,
@@ -429,7 +431,7 @@ def _write_pr_summary(
     check_results: list[CheckResult],
     review_history: list[dict],
     protected_hits: list[str] | None = None,
-) -> None:
+) -> Path:
     checks = [{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results]
     text = render_pr_summary(
         task,
@@ -440,7 +442,7 @@ def _write_pr_summary(
         review_history=review_history,
         protected_hits=protected_hits,
     )
-    save_pr_summary(cfg.state_path, task.id, text)
+    return save_pr_summary(cfg.state_path, task.id, text)
 
 
 def run_task(
@@ -539,6 +541,41 @@ def run_task(
                 return _pause_for_human(cfg, st, f"Checks still red (`{failed_names}`): {detail[:300]}")
             continue
 
+        pr_title = f"{task.id}: {task.title}"
+        if cfg.pr_enabled:
+            summary_path = _write_pr_summary(cfg, task, st, files, check_results, review_history)
+            try:
+                push_branch(wt, cfg.pr_remote, branch)
+            except GitError as exc:
+                return _pause_for_human(cfg, st, f"Push failed: {str(exc)[:300]}")
+            if not st.pr_url:
+                pr = create_pr(cfg, branch, pr_title, summary_path, draft=cfg.pr_draft)
+                if not pr.ok:
+                    return _pause_for_human(cfg, st, f"PR creation failed: {pr.error[:300]}")
+                st.pr_url = pr.url
+                st.pr_number = pr.number
+                save_state(cfg.state_path, st)
+                log_event(
+                    cfg.state_path,
+                    "pr.created",
+                    task=task.id,
+                    url=pr.url,
+                    number=pr.number,
+                    draft=cfg.pr_draft,
+                )
+            else:
+                upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
+                if not upd.ok:
+                    return _pause_for_human(cfg, st, f"PR update failed: {upd.error[:300]}")
+                log_event(
+                    cfg.state_path,
+                    "pr.updated",
+                    task=task.id,
+                    url=st.pr_url,
+                    number=st.pr_number,
+                    attempt=attempt,
+                )
+
         # Cross-model review (never auto-merge an unreviewed fix after max_rounds)
         if review_tier:
             review_rounds += 1
@@ -594,6 +631,69 @@ def run_task(
 
         # Protected-path human gate & PR summary
         protected_hits = match_protected(files, cfg.protected)
+        if cfg.pr_enabled:
+            needs_protected = bool(protected_hits and not approved_protected)
+            if needs_protected:
+                st.protected_paths = protected_hits
+                pause_note = (
+                    f"Touches protected paths ({', '.join(protected_hits)}). "
+                    f"Review PR {st.pr_url} and approve on Mission Control or `harness task approve {task.id}`."
+                )
+            elif not cfg.pr_auto_merge:
+                pause_note = (
+                    f"PR ready for human merge ({st.pr_url}). "
+                    f"Approve on Mission Control or `harness task approve {task.id}`."
+                )
+            else:
+                pause_note = ""
+
+            if pause_note:
+                st.status = "needs-human"
+                st.note = pause_note
+            summary_path = _write_pr_summary(
+                cfg, task, st, files, check_results, review_history, protected_hits=protected_hits
+            )
+            upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
+            if not upd.ok:
+                return _pause_for_human(cfg, st, f"PR update failed: {upd.error[:300]}")
+            log_event(
+                cfg.state_path,
+                "pr.updated",
+                task=task.id,
+                url=st.pr_url,
+                number=st.pr_number,
+                stage="post-review",
+            )
+            if cfg.pr_draft:
+                rdy = mark_pr_ready(cfg, st.pr_url)
+                if not rdy.ok:
+                    return _pause_for_human(cfg, st, f"PR ready failed: {rdy.error[:300]}")
+                log_event(cfg.state_path, "pr.ready", task=task.id, url=st.pr_url, number=st.pr_number)
+
+            if pause_note:
+                return _pause_for_human(cfg, st, pause_note)
+
+            mrg = merge_pr(cfg, st.pr_url)
+            if not mrg.ok:
+                return _pause_for_human(cfg, st, f"PR merge failed ({st.pr_url}): {mrg.error[:300]}")
+            st.status = "done"
+            st.protected_paths = []
+            label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
+            st.note = f"Merged {label} onto {cfg.focus_branch}"
+            save_state(cfg.state_path, st)
+            _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=[])
+            log_event(
+                cfg.state_path,
+                "pr.merged",
+                task=task.id,
+                url=st.pr_url,
+                number=st.pr_number,
+                method=cfg.pr_merge_method,
+            )
+            log_event(cfg.state_path, "task.done", task=task.id, pr_url=st.pr_url, pr_number=st.pr_number)
+            remove_worktree(cfg.root, wt)
+            return st
+
         if protected_hits and not approved_protected:
             st.protected_paths = protected_hits
             note = (

@@ -60,6 +60,13 @@ class HarnessConfig:
     loop_env: dict[str, str] = field(default_factory=dict)
     board_port: int = 8765
     extensions: dict[str, str] = field(default_factory=dict)
+    pr_enabled: bool = False
+    pr_command: str = "gh"
+    pr_remote: str = "origin"
+    pr_draft: bool = True
+    pr_auto_merge: bool = True
+    pr_merge_method: str = "squash"
+    pr_delete_branch: bool = True
 
     @property
     def tasks_path(self) -> Path:
@@ -162,6 +169,12 @@ def load_config(root: Path | None = None) -> HarnessConfig:
     loop_env = {str(k): str(v) for k, v in raw_loop_env.items()}
     board = raw.get("board", {})
     extensions = {str(k): str(v) for k, v in raw.get("extensions", {}).items()}
+    pr = raw.get("pr", {})
+    if not isinstance(pr, dict):
+        raise ConfigError("[pr] must be a table")
+    pr_merge_method = str(pr.get("merge_method", "squash"))
+    if pr_merge_method not in ("squash", "rebase", "merge"):
+        raise ConfigError(f"[pr].merge_method={pr_merge_method!r} not in squash|rebase|merge")
 
     return HarnessConfig(
         root=project_root,
@@ -187,6 +200,13 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         loop_env=loop_env,
         board_port=int(board.get("port", 8765)),
         extensions=extensions,
+        pr_enabled=bool(pr.get("enabled", False)),
+        pr_command=str(pr.get("command", "gh")),
+        pr_remote=str(pr.get("remote", "origin")),
+        pr_draft=bool(pr.get("draft", True)),
+        pr_auto_merge=bool(pr.get("auto_merge", True)),
+        pr_merge_method=pr_merge_method,
+        pr_delete_branch=bool(pr.get("delete_branch", True)),
     )
 
 
@@ -219,6 +239,16 @@ auto_revise_ticket = false
 
 [board]
 port = 8765
+
+# Optional automated PR lifecycle via `gh` CLI (requires one-time `gh auth login`).
+# [pr]
+# enabled = false
+# command = "gh"
+# remote = "origin"
+# draft = true
+# auto_merge = true
+# merge_method = "squash"
+# delete_branch = true
 
 # Map capability tiers to any configured runner + model (gemini, claude, codex, cursor, shell).
 [tiers.build]

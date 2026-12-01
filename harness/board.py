@@ -20,6 +20,7 @@ from .git_ops import (
     revert_commit,
 )
 from .loop import review_ticket, run_task
+from .pr_ops import merge_pr
 from .runners import runner_available
 from .tasks import (
     TASK_ID_RE,
@@ -110,6 +111,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
             "concurrency": cfg.concurrency,
             "review_max_rounds": cfg.review_max_rounds,
             "require_ticket_review": cfg.require_ticket_review,
+            "pr_enabled": cfg.pr_enabled,
             "gpu_checks_enabled": cfg.gpu_checks_enabled,
             "protected": list(cfg.protected),
             "extensions": cfg.extensions,
@@ -337,6 +339,35 @@ def make_handler(cfg: HarnessConfig):
                     return
                 if action == "approve":
                     wt = cfg.resolved_worktree_dir / tid
+                    if cfg.pr_enabled and st.pr_url:
+                        res = merge_pr(cfg, st.pr_url)
+                        if not res.ok:
+                            self._send_json({"error": res.error}, status=409)
+                            return
+                        st.status = "done"
+                        st.protected_paths = []
+                        label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
+                        st.note = f"Approved & merged {label}"
+                        save_state(cfg.state_path, st)
+                        log_event(
+                            cfg.state_path,
+                            "pr.merged",
+                            task=tid,
+                            url=st.pr_url,
+                            number=st.pr_number,
+                            method=cfg.pr_merge_method,
+                        )
+                        log_event(
+                            cfg.state_path,
+                            "task.done",
+                            task=tid,
+                            pr_url=st.pr_url,
+                            pr_number=st.pr_number,
+                        )
+                        if wt.exists():
+                            remove_worktree(cfg.root, wt)
+                        self._send_json({"ok": True, "pr_url": st.pr_url})
+                        return
                     if not st.branch or not wt.exists():
                         self._send_json({"error": "No task worktree to merge"}, status=400)
                         return

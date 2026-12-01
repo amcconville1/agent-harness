@@ -1,12 +1,14 @@
 # Standard PR / Change Summary Template
 
-After a task passes automated checks and cross-model code review, `agent-harness` writes a structured change summary to:
+`agent-harness` writes a structured change summary to:
 
 ```text
 .harness/summaries/<id>.md
 ```
 
-It is written **before** the protected-path gate (so `needs-human` tasks already show a complete summary in Mission Control) and refreshed with the landed commit SHA when `run_task()` auto-merges onto `focus_branch` (manual `harness task approve` merges and removes the worktree while keeping the pre-gate summary). The file is standard GitHub-Flavored Markdown so you can copy it directly into a pull request description.
+- **Mission Control & manual PRs:** Rendered directly inside the Mission Control task drawer (`GET /api/task/<id>/diff`) and written in standard GitHub-Flavored Markdown so you can copy it into any PR description.
+- **Automated PR lifecycle (`[pr].enabled = true`):** Passed directly as `--body-file` to `gh pr create` (when opening the Draft PR after checks pass) and `gh pr edit` (on review-fix updates and when marking the PR Ready for Review).
+- **Lifecycle timing:** Written before the protected-path gate (so `needs-human` tasks already show a complete summary) and refreshed by `run_task()` when auto-merging onto `focus_branch` (either via local fast-forward or `gh pr merge`). Manual `harness task approve` merges the branch or PR and removes the worktree while keeping the pre-gate summary.
 
 Like the [ticket template](ticket.md), it uses a **two-part layout**:
 1. **Human-readable top** — `Summary`, `Verification`, and `Human review notes` so a reviewer can decide in seconds.
