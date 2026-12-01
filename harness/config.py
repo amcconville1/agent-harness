@@ -52,6 +52,8 @@ class HarnessConfig:
     review_require_different: bool = True
     ticket_rules: str = ""
     require_ticket_review: bool = False
+    ticket_review_max_rounds: int = 2
+    auto_revise_ticket: bool = False
     build_max_attempts: int = 3
     concurrency: int = 2
     gpu_checks_enabled: bool = False
@@ -70,6 +72,10 @@ class HarnessConfig:
     @property
     def artifacts_path(self) -> Path:
         return self.state_path / "artifacts"
+
+    @property
+    def summaries_path(self) -> Path:
+        return self.state_path / "summaries"
 
     @property
     def resolved_worktree_dir(self) -> Path:
@@ -173,6 +179,8 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         review_require_different=bool(review.get("require_different", True)),
         ticket_rules=str(review.get("ticket_rules", "")),
         require_ticket_review=bool(review.get("require_ticket_review", False)),
+        ticket_review_max_rounds=max(1, int(review.get("ticket_max_rounds", 2))),
+        auto_revise_ticket=bool(review.get("auto_revise_ticket", False)),
         build_max_attempts=max(1, int(loop.get("build_max_attempts", 3))),
         concurrency=max(1, int(loop.get("concurrency", 2))),
         gpu_checks_enabled=bool(loop.get("gpu_checks_enabled", False)),
@@ -205,6 +213,8 @@ gpu_checks_enabled = false
 max_rounds = 3
 require_different = true
 require_ticket_review = false
+ticket_max_rounds = 2
+auto_revise_ticket = false
 # ticket_rules = "docs/rules/ticket-bar.md"
 
 [board]

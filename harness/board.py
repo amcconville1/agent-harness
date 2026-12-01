@@ -109,6 +109,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
             "paused": is_paused(cfg.state_path),
             "concurrency": cfg.concurrency,
             "review_max_rounds": cfg.review_max_rounds,
+            "require_ticket_review": cfg.require_ticket_review,
             "gpu_checks_enabled": cfg.gpu_checks_enabled,
             "protected": list(cfg.protected),
             "extensions": cfg.extensions,
@@ -124,10 +125,12 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
 
 
 def task_diff_payload(cfg: HarnessConfig, tid: str) -> dict:
-    """Return git diff, changed files, and visual artifacts for a task."""
+    """Return git diff, changed files, PR summary, and visual artifacts for a task."""
     st = load_state(cfg.state_path, tid)
     wt = cfg.resolved_worktree_dir / tid
     arts = task_artifacts(cfg, tid)
+    summary_path = cfg.state_path / "summaries" / f"{tid}.md"
+    summary = summary_path.read_text(encoding="utf-8", errors="replace") if summary_path.is_file() else ""
     try:
         if wt.exists():
             return {
@@ -135,15 +138,22 @@ def task_diff_payload(cfg: HarnessConfig, tid: str) -> dict:
                 "files": changed_files(wt, cfg.focus_branch),
                 "diff": diff_text(wt, cfg.focus_branch),
                 "artifacts": arts,
+                "summary": summary,
             }
         if st.landed_commit:
             out = git(cfg.root, "show", "--patch", st.landed_commit)[:40_000]
             files_out = git(cfg.root, "show", "--pretty=", "--name-only", st.landed_commit)
             files = [f.strip() for f in files_out.splitlines() if f.strip()]
-            return {"source": f"commit {st.landed_commit[:8]}", "files": files, "diff": out, "artifacts": arts}
+            return {
+                "source": f"commit {st.landed_commit[:8]}",
+                "files": files,
+                "diff": out,
+                "artifacts": arts,
+                "summary": summary,
+            }
     except GitError as exc:
-        return {"source": "error", "files": [], "diff": str(exc), "artifacts": arts}
-    return {"source": "none", "files": [], "diff": "", "artifacts": arts}
+        return {"source": "error", "files": [], "diff": str(exc), "artifacts": arts, "summary": summary}
+    return {"source": "none", "files": [], "diff": "", "artifacts": arts, "summary": summary}
 
 
 def make_handler(cfg: HarnessConfig):

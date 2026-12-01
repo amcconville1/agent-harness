@@ -9,7 +9,7 @@ import sys
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
 from .git_ops import GitError, current_branch, rebase_and_fast_forward, remove_worktree, revert_commit
-from .loop import review_ticket, run_task, tick_once
+from .loop import review_and_revise_ticket, review_ticket, run_task, tick_once
 from .runners import runner_available
 from .tasks import (
     create_task,
@@ -90,19 +90,23 @@ def cmd_task(args: argparse.Namespace) -> int:
             checks=args.check or [],
         )
         st = load_state(cfg.state_path, t.id)
-        if args.ready:
-            if cfg.require_ticket_review and not args.force:
-                passed, findings, _ = review_ticket(cfg, t)
-                st = load_state(cfg.state_path, t.id)
-                if not passed:
-                    st.status = "draft"
-                    save_state(cfg.state_path, st)
-                    print(f"Created {t.id} (draft): {t.path}")
-                    _print_ticket_findings(t.id, findings, hint_force=True)
-                    return 1
-            st.status = "ready"
-        else:
-            st.status = "draft"
+        needs_review = args.review or (args.ready and cfg.require_ticket_review and not args.force)
+        if needs_review:
+            passed, findings, _ = review_and_revise_ticket(cfg, t)
+            st = load_state(cfg.state_path, t.id)
+            if not passed:
+                st.status = "draft"
+                save_state(cfg.state_path, st)
+                print(f"Created {t.id} (draft): {t.path}")
+                _print_ticket_findings(t.id, findings, hint_force=bool(args.ready))
+                return 1
+            st.status = "ready" if args.ready else "draft"
+            st.note = "" if args.ready else st.note
+            save_state(cfg.state_path, st)
+            print(f"Created {t.id} ({st.status}): {t.path}")
+            print(f"{t.id}: ticket review PASS")
+            return 0
+        st.status = "ready" if args.ready else "draft"
         save_state(cfg.state_path, st)
         print(f"Created {t.id} ({st.status}): {t.path}")
         return 0
@@ -113,9 +117,19 @@ def cmd_task(args: argparse.Namespace) -> int:
         if task is None:
             print(f"Task {args.id} not found in {cfg.tasks_path}")
             return 1
-        passed, findings, _ = review_ticket(cfg, task)
+        if args.revise:
+            passed, findings, _ = review_and_revise_ticket(cfg, task, auto_revise=True)
+        else:
+            passed, findings, _ = review_ticket(cfg, task)
         if passed:
-            print(f"{task.id}: ticket review PASS")
+            if args.ready:
+                st = load_state(cfg.state_path, task.id)
+                st.status = "ready"
+                st.note = ""
+                save_state(cfg.state_path, st)
+                print(f"{task.id}: ticket review PASS (marked ready)")
+            else:
+                print(f"{task.id}: ticket review PASS")
             return 0
         _print_ticket_findings(task.id, findings)
         return 1
@@ -127,7 +141,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         st = load_state(cfg.state_path, args.id)
         if args.task_cmd == "ready":
             if cfg.require_ticket_review and not args.force and not ticket_review_current(task, st):
-                passed, findings, _ = review_ticket(cfg, task)
+                passed, findings, _ = review_and_revise_ticket(cfg, task)
                 st = load_state(cfg.state_path, args.id)
                 if not passed:
                     _print_ticket_findings(task.id, findings, hint_force=True)
@@ -234,6 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptn.add_argument("--depends-on", action="append", default=[])
     ptn.add_argument("--check", action="append", default=[])
     ptn.add_argument("--ready", action="store_true")
+    ptn.add_argument("--review", action="store_true")
     ptn.add_argument("--force", action="store_true")
     ptn.set_defaults(func=cmd_task)
     tsub.add_parser("list").set_defaults(func=cmd_task)
@@ -242,6 +257,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("id")
         if name == "ready":
             sp.add_argument("--force", action="store_true")
+        if name == "review":
+            sp.add_argument("--revise", action="store_true")
+            sp.add_argument("--ready", action="store_true")
         sp.set_defaults(func=cmd_task)
 
     pr = sub.add_parser("run", help="Run one task end-to-end")
