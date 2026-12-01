@@ -9,7 +9,7 @@ import sys
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
 from .git_ops import GitError, current_branch, rebase_and_fast_forward, remove_worktree, revert_commit
-from .loop import review_and_revise_ticket, review_ticket, run_task, tick_once
+from .loop import land_task, review_and_revise_ticket, review_ticket, run_task, tick_once
 from .pr_ops import merge_pr, pr_auth_status, pr_available
 from .runners import runner_available
 from .tasks import (
@@ -97,6 +97,7 @@ def cmd_task(args: argparse.Namespace) -> int:
             body=args.body or "",
             depends_on=args.depends_on or [],
             checks=args.check or [],
+            human_gate=args.human_gate or "",
         )
         st = load_state(cfg.state_path, t.id)
         needs_review = args.review or (args.ready and cfg.require_ticket_review and not args.force)
@@ -171,7 +172,9 @@ def cmd_task(args: argparse.Namespace) -> int:
                 print(f"{args.id}: PR merge failed: {merged_pr.error}")
                 return 1
             st.status = "done"
+            st.gate_reason = ""
             st.protected_paths = []
+            st.visual_gate_paths = []
             label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
             st.note = f"Approved & merged {label}"
             save_state(cfg.state_path, st)
@@ -197,11 +200,51 @@ def cmd_task(args: argparse.Namespace) -> int:
             return 1
         st.status = "done"
         st.landed_commit = merged.commit
+        st.gate_reason = ""
         st.protected_paths = []
+        st.visual_gate_paths = []
         st.note = f"Approved & merged {merged.commit[:8]}"
         save_state(cfg.state_path, st)
         remove_worktree(cfg.root, wt)
         print(f"{args.id}: merged {merged.commit[:8]} onto {cfg.focus_branch}")
+        return 0
+    if args.task_cmd == "land":
+        task = _find_task(cfg, args.id)
+        if task is None:
+            print(f"Task {args.id} not found in {cfg.tasks_path}")
+            return 1
+        st = land_task(cfg, task, approved_protected=args.approve_protected)
+        print(f"{st.id}: {st.status} — {st.note}")
+        return 0 if st.status == "done" else 1
+    if args.task_cmd == "request-changes":
+        task = _find_task(cfg, args.id)
+        if task is None:
+            print(f"Task {args.id} not found in {cfg.tasks_path}")
+            return 1
+        feedback = (args.feedback or "").strip()
+        if not feedback:
+            print("error: --feedback is required")
+            return 1
+        st = load_state(cfg.state_path, args.id)
+        st.human_feedback.append(feedback)
+        st.status = "ready"
+        st.gate_reason = ""
+        st.protected_paths = []
+        st.visual_gate_paths = []
+        st.note = f"Changes requested: {feedback[:180]}"
+        save_state(cfg.state_path, st)
+        log_event(
+            cfg.state_path,
+            "task.changes_requested",
+            task=args.id,
+            feedback=feedback[:300],
+            rerun=bool(args.rerun),
+        )
+        if args.rerun:
+            st = run_task(cfg, task)
+            print(f"{st.id}: {st.status} — {st.note}")
+            return 0 if st.status == "done" else 1
+        print(f"{args.id}: ready (changes requested)")
         return 0
     return 1
 
@@ -279,12 +322,13 @@ def build_parser() -> argparse.ArgumentParser:
     ptn.add_argument("--body")
     ptn.add_argument("--depends-on", action="append", default=[])
     ptn.add_argument("--check", action="append", default=[])
+    ptn.add_argument("--human-gate", default="")
     ptn.add_argument("--ready", action="store_true")
     ptn.add_argument("--review", action="store_true")
     ptn.add_argument("--force", action="store_true")
     ptn.set_defaults(func=cmd_task)
     tsub.add_parser("list").set_defaults(func=cmd_task)
-    for name in ("ready", "park", "approve", "review"):
+    for name in ("ready", "park", "approve", "review", "land", "request-changes"):
         sp = tsub.add_parser(name)
         sp.add_argument("id")
         if name == "ready":
@@ -292,6 +336,11 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "review":
             sp.add_argument("--revise", action="store_true")
             sp.add_argument("--ready", action="store_true")
+        if name == "land":
+            sp.add_argument("--approve-protected", action="store_true")
+        if name == "request-changes":
+            sp.add_argument("--feedback", required=True)
+            sp.add_argument("--rerun", action="store_true")
         sp.set_defaults(func=cmd_task)
 
     pr = sub.add_parser("run", help="Run one task end-to-end")

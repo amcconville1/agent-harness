@@ -81,6 +81,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
                 "brief": t.brief or "General",
                 "depends_on": t.depends_on,
                 "checks": t.checks,
+                "human_gate": t.human_gate,
                 "body": t.body,
                 "live": t.id in live,
                 **st.to_dict(),
@@ -114,6 +115,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
             "pr_enabled": cfg.pr_enabled,
             "gpu_checks_enabled": cfg.gpu_checks_enabled,
             "protected": list(cfg.protected),
+            "visual_gate_paths": list(cfg.visual_gate_paths),
             "extensions": cfg.extensions,
         },
         "counts": counts,
@@ -179,6 +181,7 @@ def make_handler(cfg: HarnessConfig):
             except Exception as exc:  # noqa: BLE001 - record failure cleanly on task state
                 st = load_state(cfg.state_path, tid)
                 st.status = "needs-human"
+                st.gate_reason = "escalation"
                 st.note = f"Run error: {exc}"
                 save_state(cfg.state_path, st)
                 log_event(cfg.state_path, "task.error", task=tid, error=str(exc))
@@ -281,6 +284,7 @@ def make_handler(cfg: HarnessConfig):
                     title,
                     brief=str(body.get("brief", "")).strip(),
                     body=str(body.get("body", "")).strip(),
+                    human_gate=str(body.get("human_gate", "")).strip(),
                 )
                 st = load_state(cfg.state_path, t.id)
                 findings: list[str] = []
@@ -337,6 +341,36 @@ def make_handler(cfg: HarnessConfig):
                     ok, msg = _start_background_run(tid)
                     self._send_json({"ok": ok, "message": msg}, status=200 if ok else 409)
                     return
+                if action == "request-changes":
+                    task = next((t for t in list_tasks(cfg.tasks_path) if t.id == tid), None)
+                    if task is None:
+                        self._send_json({"error": f"Task {tid} not found"}, status=404)
+                        return
+                    feedback = str(body.get("feedback", "")).strip()
+                    if not feedback:
+                        self._send_json({"error": "feedback is required"}, status=400)
+                        return
+                    st.human_feedback.append(feedback)
+                    st.status = "ready"
+                    st.gate_reason = ""
+                    st.protected_paths = []
+                    st.visual_gate_paths = []
+                    st.note = f"Changes requested: {feedback[:180]}"
+                    save_state(cfg.state_path, st)
+                    rerun = bool(body.get("rerun", False))
+                    log_event(
+                        cfg.state_path,
+                        "task.changes_requested",
+                        task=tid,
+                        feedback=feedback[:300],
+                        rerun=rerun,
+                    )
+                    if rerun:
+                        ok, msg = _start_background_run(tid)
+                        self._send_json({"ok": ok, "rerun": ok, "message": msg}, status=200 if ok else 409)
+                        return
+                    self._send_json({"ok": True, "rerun": False})
+                    return
                 if action == "approve":
                     wt = cfg.resolved_worktree_dir / tid
                     if cfg.pr_enabled and st.pr_url:
@@ -345,7 +379,9 @@ def make_handler(cfg: HarnessConfig):
                             self._send_json({"error": res.error}, status=409)
                             return
                         st.status = "done"
+                        st.gate_reason = ""
                         st.protected_paths = []
+                        st.visual_gate_paths = []
                         label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
                         st.note = f"Approved & merged {label}"
                         save_state(cfg.state_path, st)
@@ -377,7 +413,9 @@ def make_handler(cfg: HarnessConfig):
                         return
                     st.status = "done"
                     st.landed_commit = merged.commit
+                    st.gate_reason = ""
                     st.protected_paths = []
+                    st.visual_gate_paths = []
                     st.note = f"Approved & merged {merged.commit[:8]}"
                     save_state(cfg.state_path, st)
                     remove_worktree(cfg.root, wt)

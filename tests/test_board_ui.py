@@ -297,6 +297,14 @@ def test_index_html_includes_ticket_review_findings_and_collapsible_summary(tmp_
     assert 'e.target.closest("[data-pr-link]")' in html
     assert "/^https?:\\/\\/\\S+$/i" in html
 
+    # 3-tier gate badges + Request Changes feedback loop UI
+    assert "function gateBadgeHtml" in html
+    assert "Visual / Feel" in html
+    assert "Visual / Feel Gate Paths" in html
+    assert "Request Changes" in html
+    assert 'id="rcFeedback"' in html
+    assert "/request-changes" in html
+
 
 def test_overview_exposes_pr_enabled_flag(tmp_path: Path) -> None:
     cfg_off = _setup_repo(tmp_path / "off", require_ticket_review=False, pr_enabled=False)
