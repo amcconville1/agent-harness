@@ -440,6 +440,36 @@ def set_paused(state_dir: Path, paused: bool) -> None:
         flag.unlink()
 
 
+def save_run_log(
+    state_dir: Path,
+    tid: str,
+    step: str,
+    seq: int,
+    *,
+    runner: str,
+    model: str,
+    exit_code: int,
+    duration_s: float,
+    cost_usd: float | None,
+    prompt: str,
+    stdout: str,
+    stderr: str,
+) -> Path:
+    """Persist one agent call's prompt and output under `<state_dir>/runs/<tid>/<step>-<seq>.log`."""
+    p = state_dir / "runs" / tid / f"{step}-{seq:02d}.log"
+    cost_str = f"${cost_usd:.4f}" if cost_usd is not None else "unknown"
+    body = (
+        f"at: {now_iso()}\n"
+        f"task: {tid} | step: {step} #{seq} | runner: {runner}:{model}\n"
+        f"exit_code: {exit_code} | duration_s: {duration_s} | cost: {cost_str}\n\n"
+        f"=== PROMPT ===\n{prompt.rstrip()}\n\n"
+        f"=== STDOUT ===\n{stdout.rstrip()}\n\n"
+        f"=== STDERR ===\n{stderr.rstrip()}\n"
+    )
+    _atomic_write(p, body)
+    return p
+
+
 def log_event(state_dir: Path, kind: str, **fields: object) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     row = {"at": now_iso(), "kind": kind, **fields}

@@ -394,3 +394,84 @@ def test_artifact_endpoint_sets_sandbox_csp_for_svg(tmp_path: Path) -> None:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/task/T-001/artifacts/proof.svg") as resp:
             assert resp.headers.get("Content-Security-Policy") == "sandbox"
             assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+
+
+def test_run_logs_agent_timeout_config_and_parallel_tick(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    # Builder creates a task-unique file and sleeps briefly so 2 parallel tasks overlap cleanly
+    builder = tmp_path / "parallel_builder.py"
+    builder.write_text(
+        """
+import re, subprocess, sys, time
+from pathlib import Path
+prompt = Path(sys.argv[1]).read_text(encoding="utf-8")
+m = re.search(r"task (T-\\d+)", prompt)
+tid = m.group(1) if m else "T-000"
+time.sleep(0.25)
+Path(f"{tid}.txt").write_text(f"done {tid}\\n", encoding="utf-8")
+subprocess.run(["git", "add", "-A"], check=True)
+subprocess.run(["git", "commit", "-m", f"feat: {tid}"], check=True)
+print(f"built {tid}")
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    (repo / "harness.toml").write_text(
+        f"""
+[project]
+name = "demo"
+focus_branch = "main"
+worktree_dir = "../demo-wts"
+
+[loop]
+concurrency = 2
+agent_timeout_s = 45
+
+[runners.b]
+kind = "shell"
+command = "{py}"
+args = ["{str(builder).replace(chr(92), '/')}", "{{prompt_file}}"]
+
+[tiers.build]
+runner = "b"
+model = "m1"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    cfg = load_config(repo)
+    assert cfg.agent_timeout_s == 45
+
+    t1 = create_task(cfg.tasks_path, "Task one")
+    t2 = create_task(cfg.tasks_path, "Task two")
+    for t in (t1, t2):
+        st = load_state(cfg.state_path, t.id)
+        st.status = "ready"
+        save_state(cfg.state_path, st)
+
+    ran = tick_once(cfg)
+    assert len(ran) == 2
+    assert all(s.status == "done" for s in ran)
+    # Both merged cleanly via merge_lock and wrote per-call run logs
+    assert (cfg.root / f"{t1.id}.txt").is_file()
+    assert (cfg.root / f"{t2.id}.txt").is_file()
+    log1 = cfg.state_path / "runs" / t1.id / "build-01.log"
+    assert log1.is_file()
+    text1 = log1.read_text(encoding="utf-8")
+    assert "=== PROMPT ===" in text1 and f"built {t1.id}" in text1
+
+
+def test_read_recent_events_tails_large_file(tmp_path: Path) -> None:
+    from harness.board import _read_recent_events
+
+    ev = tmp_path / "events.jsonl"
+    # Write > 80 KiB of events so tail-seeking drops early lines
+    lines = [json.dumps({"i": i, "pad": "x" * 100}) for i in range(700)]
+    ev.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    recent = _read_recent_events(ev, limit=10, max_bytes=8192)
+    assert len(recent) == 10
+    assert recent[0]["i"] == 699
+    assert recent[-1]["i"] == 690

@@ -61,6 +61,28 @@ def task_artifacts(cfg: HarnessConfig, tid: str) -> list[dict]:
     return out
 
 
+def _read_recent_events(ev_path: Path, limit: int = 40, max_bytes: int = 65_536) -> list[dict]:
+    """Read the last `limit` JSONL events without loading huge histories into memory."""
+    if not ev_path.is_file():
+        return []
+    with ev_path.open("rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        start = max(0, size - max_bytes)
+        fh.seek(start)
+        raw = fh.read().decode("utf-8", errors="replace")
+    lines = raw.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]  # drop partial first line when seeking mid-file
+    events: list[dict] = []
+    for ln in reversed(lines[-limit:]):
+        try:
+            events.append(json.loads(ln))
+        except json.JSONDecodeError:
+            pass
+    return events
+
+
 def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> dict:
     tasks = list_tasks(cfg.tasks_path)
     rows = []
@@ -85,15 +107,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
             }
         )
 
-    events: list[dict] = []
-    ev_path = cfg.state_path / "events.jsonl"
-    if ev_path.is_file():
-        lines = ev_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-        for ln in reversed(lines):
-            try:
-                events.append(json.loads(ln))
-            except json.JSONDecodeError:
-                pass
+    events = _read_recent_events(cfg.state_path / "events.jsonl", limit=40)
 
     runners = [
         {"name": r.name, "kind": r.kind, "command": r.command, "available": runner_available(r)}

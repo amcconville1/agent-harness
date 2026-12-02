@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ from .tasks import (
     parse_task_file,
     render_pr_summary,
     save_pr_summary,
+    save_run_log,
     save_state,
     ticket_review_current,
 )
@@ -202,11 +204,17 @@ def _review_prompt(
         else "Review ONLY this task's diff against the task specification. Ignore unrelated code.\n"
     )
     checks_line = f"Automated checks passed: {checks_summary}\n\n" if checks_summary else ""
+    trunc_line = (
+        "NOTE: The diff below was truncated due to size; inspect the changed files directly in the worktree if needed.\n\n"
+        if "... [diff truncated at " in diff
+        else ""
+    )
     return (
         f"Review round {round_num} for task {task.id}: {task.title}\n"
         "You are read-only. Do NOT edit files or commit.\n"
         f"{scope}"
         f"{checks_line}"
+        f"{trunc_line}"
         "Only block on real defects (bugs, unmet criteria, missing tests, safety/lifetime issues, bloat). "
         "Output either `VERDICT: PASS` on its own line, or `VERDICT: FIX` followed by concrete "
         "`[category] file:line description` blockers where category is one of "
@@ -348,9 +356,24 @@ def _run_code_review(
             prompt,
             wt,
             readonly=True,
+            timeout_s=cfg.agent_timeout_s,
             extra_env=cfg.loop_env,
         )
         after = repo_snapshot(wt)
+        save_run_log(
+            cfg.state_path,
+            task.id,
+            "review",
+            round_num,
+            runner=rev.runner,
+            model=rev.model,
+            exit_code=rev.exit_code,
+            duration_s=rev.duration_s,
+            cost_usd=rev.cost_usd,
+            prompt=prompt,
+            stdout=rev.stdout,
+            stderr=rev.stderr,
+        )
         _record_cost(st, rev)
         if before != after:
             return "infra", ["[safety] Read-only code reviewer modified the worktree."], rev.stdout or rev.stderr
@@ -706,13 +729,29 @@ def run_task(
             st.executed_by = f"{build_tier.runner}:{build_tier.model}"
             save_state(cfg.state_path, st)
 
+            prompt = _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback)
             res = run_agent(
                 cfg.runners[build_tier.runner],
                 build_tier.model,
-                _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback),
+                prompt,
                 wt,
                 readonly=False,
+                timeout_s=cfg.agent_timeout_s,
                 extra_env=cfg.loop_env,
+            )
+            log_path = save_run_log(
+                cfg.state_path,
+                task.id,
+                "build",
+                attempt,
+                runner=res.runner,
+                model=res.model,
+                exit_code=res.exit_code,
+                duration_s=res.duration_s,
+                cost_usd=res.cost_usd,
+                prompt=prompt,
+                stdout=res.stdout,
+                stderr=res.stderr,
             )
             _record_cost(st, res)
             log_event(
@@ -725,6 +764,7 @@ def run_task(
                 runner=res.runner,
                 model=res.model,
                 cost_usd=res.cost_usd,
+                log=log_path.name,
             )
             if not res.ok:
                 build_failures += 1
@@ -1015,11 +1055,23 @@ def tick_once(cfg: HarnessConfig) -> list[TaskState]:
                     f"Ticket review failed after {cfg.ticket_review_max_rounds} revision round(s): {summary[:240]}",
                 )
     ran: list[TaskState] = []
-    for task in list_tasks(cfg.tasks_path):
-        if len(ran) >= cfg.concurrency:
+    seen: set[str] = set()
+    while len(ran) < cfg.concurrency:
+        remaining = cfg.concurrency - len(ran)
+        wave = [
+            t
+            for t in list_tasks(cfg.tasks_path)
+            if t.id not in seen
+            and load_state(cfg.state_path, t.id).status == "ready"
+            and deps_met(cfg, t)
+        ][:remaining]
+        if not wave:
             break
-        st = load_state(cfg.state_path, task.id)
-        if st.status == "ready" and deps_met(cfg, task):
-            ran.append(run_task(cfg, task))
+        seen.update(t.id for t in wave)
+        if len(wave) == 1:
+            ran.append(run_task(cfg, wave[0]))
+        else:
+            with ThreadPoolExecutor(max_workers=len(wave)) as pool:
+                ran.extend(pool.map(lambda t: run_task(cfg, t), wave))
     log_event(cfg.state_path, "tick.end", ran=len(ran))
     return ran

@@ -14,6 +14,7 @@ from .tasks import (
     load_state,
     log_event,
     parse_task_file,
+    save_run_log,
     save_state,
     task_digest,
     validate_task_template,
@@ -156,15 +157,31 @@ def review_ticket(cfg: HarnessConfig, task: Task) -> tuple[bool, list[str], str]
         rules_text = rules_path.read_text(encoding="utf-8")
 
     before = _safe_snapshot(cfg.root)
+    prompt = _ticket_review_prompt(cfg, task, rules_text)
     rev = run_agent(
         cfg.runners[tier.runner],
         tier.model,
-        _ticket_review_prompt(cfg, task, rules_text),
+        prompt,
         cfg.root,
         readonly=True,
+        timeout_s=cfg.agent_timeout_s,
         extra_env=cfg.loop_env,
     )
     after = _safe_snapshot(cfg.root)
+    save_run_log(
+        cfg.state_path,
+        task.id,
+        "ticket-review",
+        1,
+        runner=rev.runner,
+        model=rev.model,
+        exit_code=rev.exit_code,
+        duration_s=rev.duration_s,
+        cost_usd=rev.cost_usd,
+        prompt=prompt,
+        stdout=rev.stdout,
+        stderr=rev.stderr,
+    )
     record_cost(st, rev)
     out = (rev.stdout or rev.stderr or "").strip()
 
@@ -245,15 +262,31 @@ def review_and_revise_ticket(
 
     for revise_round in range(1, cfg.ticket_review_max_rounds + 1):
         before = _safe_snapshot(cfg.root)
+        prompt = _ticket_revise_prompt(cfg, current, findings, revise_round)
         rev_res = run_agent(
             cfg.runners[reviser_tier.runner],
             reviser_tier.model,
-            _ticket_revise_prompt(cfg, current, findings, revise_round),
+            prompt,
             cfg.root,
             readonly=False,
+            timeout_s=cfg.agent_timeout_s,
             extra_env=cfg.loop_env,
         )
         after = _safe_snapshot(cfg.root)
+        save_run_log(
+            cfg.state_path,
+            current.id,
+            "ticket-revise",
+            revise_round,
+            runner=rev_res.runner,
+            model=rev_res.model,
+            exit_code=rev_res.exit_code,
+            duration_s=rev_res.duration_s,
+            cost_usd=rev_res.cost_usd,
+            prompt=prompt,
+            stdout=rev_res.stdout,
+            stderr=rev_res.stderr,
+        )
         st = load_state(cfg.state_path, current.id)
         record_cost(st, rev_res)
         save_state(cfg.state_path, st)

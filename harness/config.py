@@ -56,6 +56,7 @@ class HarnessConfig:
     ticket_review_max_rounds: int = 2
     auto_revise_ticket: bool = False
     build_max_attempts: int = 3
+    agent_timeout_s: int = 1800
     concurrency: int = 2
     gpu_checks_enabled: bool = False
     loop_env: dict[str, str] = field(default_factory=dict)
@@ -197,6 +198,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         ticket_review_max_rounds=max(1, int(review.get("ticket_max_rounds", 2))),
         auto_revise_ticket=bool(review.get("auto_revise_ticket", False)),
         build_max_attempts=max(1, int(loop.get("build_max_attempts", 3))),
+        agent_timeout_s=max(10, int(loop.get("agent_timeout_s", 1800))),
         concurrency=max(1, int(loop.get("concurrency", 2))),
         gpu_checks_enabled=bool(loop.get("gpu_checks_enabled", False)),
         loop_env=loop_env,
