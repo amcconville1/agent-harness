@@ -108,7 +108,7 @@ def now_iso() -> str:
 
 
 def parse_task_file(path: Path) -> Task:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     if not text.startswith("+++\n"):
         raise ValueError(f"{path}: expected TOML frontmatter starting with +++")
     end = text.find("\n+++\n", 4)

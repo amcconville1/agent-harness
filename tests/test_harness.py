@@ -153,7 +153,7 @@ def test_build_argv_supports_all_vendors(tmp_path: Path, monkeypatch: pytest.Mon
     pf = tmp_path / "p.md"
     for kind, cmd, model, expected in [
         ("gemini", "gemini", "gemini-2.5-pro", ["gemini", "-m", "gemini-2.5-pro", "-p", "", "--yolo"]),
-        ("claude", "claude", "sonnet", ["claude", "-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "acceptEdits"]),
+        ("claude", "claude", "sonnet", ["claude", "-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "bypassPermissions"]),
         ("codex", "codex", "o3", ["codex", "exec", "--model", "o3", "--sandbox", "workspace-write", "-"]),
         ("cursor", "agent", "gpt-5", ["agent", "-p", "--model", "gpt-5"]),
     ]:

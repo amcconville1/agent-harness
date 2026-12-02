@@ -53,8 +53,8 @@ def build_argv(spec: RunnerSpec, model: str, readonly: bool, prompt_file: Path) 
         return argv, True
     if spec.kind == "claude":
         argv = [cmd, "-p", "--model", model, "--output-format", "json", *extra]
-        if not readonly and "--permission-mode" not in extra:
-            argv.extend(["--permission-mode", "acceptEdits"])
+        if not readonly and "--permission-mode" not in extra and "--dangerously-skip-permissions" not in extra:
+            argv.extend(["--permission-mode", "bypassPermissions"])
         return argv, True
     if spec.kind == "codex":
         sandbox = "read-only" if readonly else "workspace-write"
@@ -161,6 +161,8 @@ def _clean_env(spec: RunnerSpec, extra_env: dict[str, str] | None = None) -> dic
                     env.pop(k, None)
         else:
             env.pop(pattern, None)
+    if spec.kind == "gemini":
+        env.setdefault("GEMINI_CLI_TRUST_WORKSPACE", "true")
     if extra_env:
         env.update(extra_env)
     return env

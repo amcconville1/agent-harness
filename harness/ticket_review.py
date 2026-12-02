@@ -80,8 +80,9 @@ def _safe_snapshot(repo: Path) -> tuple[str, str] | None:
 def _porcelain_paths(status_text: str) -> set[str]:
     paths: set[str] = set()
     for line in status_text.splitlines():
-        if len(line) >= 4:
-            p = line[3:].strip().strip('"').replace("\\", "/")
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            p = parts[1].strip().strip('"').replace("\\", "/")
             if " -> " in p:
                 p = p.split(" -> ", 1)[1].strip('"')
             paths.add(p)

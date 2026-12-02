@@ -475,3 +475,21 @@ def test_read_recent_events_tails_large_file(tmp_path: Path) -> None:
     assert len(recent) == 10
     assert recent[0]["i"] == 699
     assert recent[-1]["i"] == 690
+
+
+def test_utf8_bom_config_task_and_porcelain_paths(tmp_path: Path) -> None:
+    from harness.ticket_review import _porcelain_paths
+
+    # UTF-8 with BOM (PowerShell 5.1 default) loads cleanly for both harness.toml and T-*.md
+    repo = tmp_path / "bom_repo"
+    repo.mkdir()
+    (repo / "harness.toml").write_bytes(b'\xef\xbb\xbf[project]\nname = "bom"\n')
+    cfg = load_config(repo)
+    assert cfg.project_name == "bom"
+    (repo / "tasks").mkdir()
+    (repo / "tasks" / "T-001.md").write_bytes(b'\xef\xbb\xbf+++\nid = "T-001"\ntitle = "BOM"\n+++\nBody\n')
+    assert [t.id for t in list_tasks(cfg.tasks_path)] == ["T-001"]
+
+    # Stripped leading space from `git status --porcelain` still preserves full path
+    assert _porcelain_paths("M tasks/T-001.md\n?? extra.txt") == {"tasks/T-001.md", "extra.txt"}
+    assert _porcelain_paths(" M tasks/T-001.md") == {"tasks/T-001.md"}

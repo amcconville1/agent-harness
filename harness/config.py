@@ -119,7 +119,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
     if not cfg_path.is_file():
         raise ConfigError(f"Missing {cfg_path}. Run `harness init` to create one.")
     try:
-        raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        raw = tomllib.loads(cfg_path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Invalid TOML in {cfg_path}: {exc}") from exc
 
