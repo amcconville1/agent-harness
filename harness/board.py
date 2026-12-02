@@ -15,12 +15,9 @@ from .git_ops import (
     changed_files,
     diff_text,
     git,
-    rebase_and_fast_forward,
-    remove_worktree,
     revert_commit,
 )
-from .loop import review_ticket, run_task
-from .pr_ops import merge_pr
+from .loop import approve_task, request_changes, review_and_revise_ticket, run_task
 from .runners import runner_available
 from .tasks import (
     TASK_ID_RE,
@@ -170,6 +167,8 @@ def make_handler(cfg: HarnessConfig):
         tasks = {t.id: t for t in list_tasks(cfg.tasks_path)}
         if tid not in tasks:
             return False, f"Task {tid} not found"
+        if load_state(cfg.state_path, tid).status == "done":
+            return False, f"Task {tid} is already done"
         with run_lock:
             if tid in active_runs:
                 return False, f"Task {tid} is already running"
@@ -254,6 +253,8 @@ def make_handler(cfg: HarnessConfig):
                 raw = target.read_bytes()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", meta[0])
+                self.send_header("Content-Security-Policy", "sandbox")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -290,7 +291,7 @@ def make_handler(cfg: HarnessConfig):
                 findings: list[str] = []
                 if body.get("ready"):
                     if cfg.require_ticket_review and not body.get("force"):
-                        passed, findings, _ = review_ticket(cfg, t)
+                        passed, findings, _ = review_and_revise_ticket(cfg, t)
                         st = load_state(cfg.state_path, t.id)
                         st.status = "ready" if passed else "draft"
                     else:
@@ -313,7 +314,7 @@ def make_handler(cfg: HarnessConfig):
                     if task is None:
                         self._send_json({"error": f"Task {tid} not found"}, status=404)
                         return
-                    passed, findings, _ = review_ticket(cfg, task)
+                    passed, findings, _ = review_and_revise_ticket(cfg, task)
                     self._send_json({"ok": True, "passed": passed, "findings": findings})
                     return
                 if action == "ready":
@@ -322,7 +323,7 @@ def make_handler(cfg: HarnessConfig):
                         self._send_json({"error": f"Task {tid} not found"}, status=404)
                         return
                     if cfg.require_ticket_review and not body.get("force") and not ticket_review_current(task, st):
-                        passed, findings, _ = review_ticket(cfg, task)
+                        passed, findings, _ = review_and_revise_ticket(cfg, task)
                         st = load_state(cfg.state_path, tid)
                         if not passed:
                             self._send_json({"ok": False, "error": "Ticket review failed", "findings": findings}, status=409)
@@ -350,21 +351,8 @@ def make_handler(cfg: HarnessConfig):
                     if not feedback:
                         self._send_json({"error": "feedback is required"}, status=400)
                         return
-                    st.human_feedback.append(feedback)
-                    st.status = "ready"
-                    st.gate_reason = ""
-                    st.protected_paths = []
-                    st.visual_gate_paths = []
-                    st.note = f"Changes requested: {feedback[:180]}"
-                    save_state(cfg.state_path, st)
                     rerun = bool(body.get("rerun", False))
-                    log_event(
-                        cfg.state_path,
-                        "task.changes_requested",
-                        task=tid,
-                        feedback=feedback[:300],
-                        rerun=rerun,
-                    )
+                    request_changes(cfg, tid, feedback, rerun=rerun)
                     if rerun:
                         ok, msg = _start_background_run(tid)
                         self._send_json({"ok": ok, "rerun": ok, "message": msg}, status=200 if ok else 409)
@@ -372,54 +360,15 @@ def make_handler(cfg: HarnessConfig):
                     self._send_json({"ok": True, "rerun": False})
                     return
                 if action == "approve":
-                    wt = cfg.resolved_worktree_dir / tid
-                    if cfg.pr_enabled and st.pr_url:
-                        res = merge_pr(cfg, st.pr_url)
-                        if not res.ok:
-                            self._send_json({"error": res.error}, status=409)
-                            return
-                        st.status = "done"
-                        st.gate_reason = ""
-                        st.protected_paths = []
-                        st.visual_gate_paths = []
-                        label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
-                        st.note = f"Approved & merged {label}"
-                        save_state(cfg.state_path, st)
-                        log_event(
-                            cfg.state_path,
-                            "pr.merged",
-                            task=tid,
-                            url=st.pr_url,
-                            number=st.pr_number,
-                            method=cfg.pr_merge_method,
-                        )
-                        log_event(
-                            cfg.state_path,
-                            "task.done",
-                            task=tid,
-                            pr_url=st.pr_url,
-                            pr_number=st.pr_number,
-                        )
-                        if wt.exists():
-                            remove_worktree(cfg.root, wt)
-                        self._send_json({"ok": True, "pr_url": st.pr_url})
+                    ok, st_after, err = approve_task(cfg, tid, force=bool(body.get("force")))
+                    if not ok:
+                        status_code = 400 if "No active worktree" in err else 409
+                        self._send_json({"error": err}, status=status_code)
                         return
-                    if not st.branch or not wt.exists():
-                        self._send_json({"error": "No task worktree to merge"}, status=400)
-                        return
-                    merged = rebase_and_fast_forward(cfg.root, wt, st.branch, cfg.focus_branch)
-                    if not merged.ok:
-                        self._send_json({"error": merged.error}, status=409)
-                        return
-                    st.status = "done"
-                    st.landed_commit = merged.commit
-                    st.gate_reason = ""
-                    st.protected_paths = []
-                    st.visual_gate_paths = []
-                    st.note = f"Approved & merged {merged.commit[:8]}"
-                    save_state(cfg.state_path, st)
-                    remove_worktree(cfg.root, wt)
-                    self._send_json({"ok": True, "commit": merged.commit})
+                    if cfg.pr_enabled and st_after.pr_url:
+                        self._send_json({"ok": True, "pr_url": st_after.pr_url})
+                    else:
+                        self._send_json({"ok": True, "commit": st_after.landed_commit})
                     return
                 if action == "revert":
                     if not st.landed_commit:

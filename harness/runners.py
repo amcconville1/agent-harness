@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -89,10 +90,59 @@ def parse_runner_output(kind: str, stdout: str) -> tuple[str, float | None]:
     return text, cost
 
 
-def parse_cost_usd(kind: str, stdout: str) -> float | None:
-    """Best-effort observability extraction of reported USD cost; never fails a run."""
-    _, cost = parse_runner_output(kind, stdout)
-    return cost
+def kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a subprocess and any child processes it spawned."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+
+
+def run_process_tree(
+    cmd: list[str] | str,
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+    shell: bool = False,
+    timeout_s: int = 300,
+) -> tuple[int, str, str, bool]:
+    """Run a command in its own process group and kill the whole tree on timeout."""
+    kwargs: dict[str, object] = {
+        "cwd": str(cwd),
+        "env": env,
+        "shell": shell,
+        "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)  # type: ignore[arg-type]
+    try:
+        out, err = proc.communicate(input=input_text, timeout=timeout_s)
+        return proc.returncode or 0, out or "", err or "", False
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = "", ""
+        return 124, out or "", err or "", True
 
 
 def runner_available(spec: RunnerSpec) -> bool:
@@ -133,40 +183,35 @@ def run_agent(
         prompt_file.write_text(prompt, encoding="utf-8", newline="\n")
         argv, use_stdin = build_argv(spec, model, readonly, prompt_file)
         try:
-            proc = subprocess.run(
+            rc, raw_out, raw_err, timed_out = run_process_tree(
                 argv,
-                cwd=str(cwd),
-                input=prompt if use_stdin else None,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                capture_output=True,
-                timeout=timeout_s,
+                cwd=cwd,
                 env=_clean_env(spec, extra_env),
+                input_text=prompt if use_stdin else None,
+                timeout_s=timeout_s,
             )
             dur = round(time.monotonic() - t0, 2)
-            text, cost = parse_runner_output(spec.kind, proc.stdout)
+            if timed_out:
+                return RunResult(
+                    ok=False,
+                    exit_code=124,
+                    stdout=raw_out,
+                    stderr=f"Timed out after {timeout_s}s",
+                    duration_s=dur,
+                    runner=spec.name,
+                    model=model,
+                    timed_out=True,
+                )
+            text, cost = parse_runner_output(spec.kind, raw_out)
             return RunResult(
-                ok=proc.returncode == 0,
-                exit_code=proc.returncode,
+                ok=rc == 0,
+                exit_code=rc,
                 stdout=text,
-                stderr=proc.stderr,
+                stderr=raw_err,
                 duration_s=dur,
                 runner=spec.name,
                 model=model,
                 cost_usd=cost,
-            )
-        except subprocess.TimeoutExpired as exc:
-            dur = round(time.monotonic() - t0, 2)
-            return RunResult(
-                ok=False,
-                exit_code=124,
-                stdout=(exc.stdout or "") if isinstance(exc.stdout, str) else "",
-                stderr=f"Timed out after {timeout_s}s",
-                duration_s=dur,
-                runner=spec.name,
-                model=model,
-                timed_out=True,
             )
         except OSError as exc:
             dur = round(time.monotonic() - t0, 2)

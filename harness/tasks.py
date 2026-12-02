@@ -6,8 +6,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import sys
+import threading
 import tomllib
 
 
@@ -137,7 +140,10 @@ def list_tasks(tasks_dir: Path) -> list[Task]:
         return []
     items = []
     for p in sorted(tasks_dir.glob("T-*.md"), key=lambda x: _sort_key(x.stem)):
-        items.append(parse_task_file(p))
+        try:
+            items.append(parse_task_file(p))
+        except (ValueError, tomllib.TOMLDecodeError) as exc:
+            print(f"warning: skipping malformed task {p.name}: {exc}", file=sys.stderr)
     return items
 
 
@@ -396,12 +402,16 @@ def render_pr_summary(
     )
 
 
+def _atomic_write(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    tmp.replace(p)
+
+
 def save_pr_summary(state_dir: Path, tid: str, content: str) -> Path:
     p = summary_file(state_dir, tid)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(content.rstrip() + "\n", encoding="utf-8", newline="\n")
-    tmp.replace(p)
+    _atomic_write(p, content.rstrip() + "\n")
     return p
 
 
@@ -414,11 +424,7 @@ def load_state(state_dir: Path, tid: str) -> TaskState:
 
 def save_state(state_dir: Path, st: TaskState) -> None:
     st.updated_at = now_iso()
-    p = state_file(state_dir, st.id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(st.to_dict(), indent=2) + "\n", encoding="utf-8", newline="\n")
-    tmp.replace(p)
+    _atomic_write(state_file(state_dir, st.id), json.dumps(st.to_dict(), indent=2) + "\n")
 
 
 def is_paused(state_dir: Path) -> bool:

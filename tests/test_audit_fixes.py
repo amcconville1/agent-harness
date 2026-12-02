@@ -1,0 +1,396 @@
+"""Regression tests for audit findings: approve preconditions, locks, globs, process trees, PR sync, and safety."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+import urllib.request
+
+import pytest
+
+from harness import cli
+from harness.board import make_handler
+from harness.config import load_config
+from harness.git_ops import (
+    GitError,
+    changed_files,
+    ensure_worktree,
+    file_lock,
+    git,
+    head_sha,
+    match_protected,
+    sync_focus_branch,
+    task_lock_path,
+)
+from harness.loop import approve_task, land_task, run_task, tick_once
+from harness.runners import run_process_tree
+from harness.tasks import create_task, list_tasks, load_state, save_state
+
+
+@contextmanager
+def _serve(cfg):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cfg))
+    port = server.server_address[1]
+    cfg_port = type(cfg)(**{**cfg.__dict__, "board_port": port})
+    server.RequestHandlerClass = make_handler(cfg_port)
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        yield port, cfg_port
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _init_repo(repo: Path) -> Path:
+    repo.mkdir(parents=True, exist_ok=True)
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test User")
+    git(repo, "config", "user.email", "test@example.com")
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "init")
+    return repo
+
+
+def test_match_protected_root_anchor_and_mid_globstar() -> None:
+    pats = ("AGENTS.md", "src/**/*.rs", "docs/decisions/**")
+    hits = match_protected(
+        [
+            "AGENTS.md",
+            "tests/fixtures/AGENTS.md",
+            "src/lib.rs",
+            "src/a/b/player.rs",
+            "src/a/b/readme.md",
+            "docs/decisions/cam.md",
+        ],
+        pats,
+    )
+    assert hits == [
+        "AGENTS.md",
+        "src/lib.rs",
+        "src/a/b/player.rs",
+        "docs/decisions/cam.md",
+    ]
+
+
+def test_changed_files_catches_renamed_protected_file(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    wt, _branch = ensure_worktree(repo, tmp_path / "wts", "T-001", "main")
+    git(wt, "mv", "AGENTS.md", "RENAMED.md")
+    git(wt, "commit", "-m", "rename agents")
+    files = changed_files(wt, "main")
+    assert "AGENTS.md" in files
+    assert match_protected(files, ("AGENTS.md",)) == ["AGENTS.md"]
+
+
+def test_file_lock_recovers_stale_dead_pid_and_blocks_live_pid(tmp_path: Path) -> None:
+    lp = tmp_path / "merge.lock"
+    lp.write_text("99999999\n", encoding="ascii")
+    with file_lock(lp, timeout_s=1.0):
+        assert lp.is_file()
+        assert int(lp.read_text(encoding="ascii").strip()) == os.getpid()
+        # Live PID blocks a second acquirer immediately with timeout_s=0
+        with pytest.raises(GitError, match="held by pid"):
+            with file_lock(lp, timeout_s=0.0):
+                pass
+    assert not lp.exists()
+
+
+def test_list_tasks_skips_malformed_file_without_crashing(tmp_path: Path) -> None:
+    tasks_dir = tmp_path / "tasks"
+    good = create_task(tasks_dir, "Healthy task")
+    (tasks_dir / "T-002.md").write_text("not valid frontmatter\n", encoding="utf-8")
+    (tasks_dir / "T-003.md").write_text("+++\nid = [broken\n+++\nbody\n", encoding="utf-8")
+    found = list_tasks(tasks_dir)
+    assert [t.id for t in found] == [good.id]
+
+
+def test_run_process_tree_kills_grandchild_on_timeout(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "spawner.py"
+    script.write_text(
+        f"""
+import subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+Path({str(pid_file)!r}).write_text(str(child.pid), encoding="ascii")
+time.sleep(30)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    rc, _out, _err, timed_out = run_process_tree(
+        f'"{sys.executable}" "{script}"',
+        cwd=tmp_path,
+        shell=True,
+        timeout_s=1,
+    )
+    assert timed_out is True
+    assert rc == 124
+    if pid_file.is_file():
+        child_pid = int(pid_file.read_text(encoding="ascii").strip())
+        # Give OS a moment to reap the killed child process
+        time.sleep(0.2)
+        from harness.git_ops import _pid_alive
+
+        assert not _pid_alive(child_pid)
+
+
+def test_approve_blocks_escalation_unless_forced_and_rechecks_on_rebase(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    py = sys.executable.replace("\\", "/")
+    (repo / "harness.toml").write_text(
+        f"""
+[project]
+name = "demo"
+focus_branch = "main"
+worktree_dir = "../demo-wts"
+
+[protected]
+paths = ["AGENTS.md"]
+
+[[checks]]
+name = "value-check"
+command = '{py} -B -c "import app; assert app.VALUE == 2"'
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "add harness.toml")
+    cfg = load_config(repo)
+
+    task = create_task(cfg.tasks_path, "Escalated task")
+    wt, branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
+    (wt / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    git(wt, "add", "app.py")
+    git(wt, "commit", "-m", "set value 2")
+
+    st = load_state(cfg.state_path, task.id)
+    st.status = "needs-human"
+    st.gate_reason = "escalation"
+    st.branch = branch
+    save_state(cfg.state_path, st)
+
+    ok, _st, err = approve_task(cfg, task.id)
+    assert ok is False
+    assert "escalation" in err
+
+    # Now switch to protected gate, but advance main so rebase triggers re-check failure
+    st.gate_reason = "protected"
+    save_state(cfg.state_path, st)
+    (repo / "other.txt").write_text("moved\n", encoding="utf-8")
+    git(repo, "add", "other.txt")
+    git(repo, "commit", "-m", "advance main")
+    (wt / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
+    git(wt, "add", "app.py")
+    git(wt, "commit", "-m", "break value")
+
+    ok2, _st2, err2 = approve_task(cfg, task.id)
+    assert ok2 is False
+    assert "Post-rebase check" in err2
+
+    # Fix value -> approve succeeds, records landed_commit and logs task.done
+    (wt / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    git(wt, "add", "app.py")
+    git(wt, "commit", "-m", "fix value")
+    ok3, st3, err3 = approve_task(cfg, task.id)
+    assert ok3 is True, err3
+    assert st3.status == "done"
+    assert st3.landed_commit
+    events = [json.loads(l)["kind"] for l in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert "task.done" in events
+
+
+def test_reviewer_infra_error_retries_once_and_pauses_without_burning_round(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    builder = tmp_path / "builder.py"
+    builder.write_text(
+        """
+import subprocess
+from pathlib import Path
+Path("app.py").write_text("VALUE = 42\\n", encoding="utf-8")
+subprocess.run(["git", "add", "-A"], check=True)
+subprocess.run(["git", "commit", "-m", "feat: 42"], check=True)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    reviewer = tmp_path / "reviewer.py"
+    calls_file = tmp_path / "rev_calls.txt"
+    reviewer.write_text(
+        f"""
+import sys
+from pathlib import Path
+p = Path({str(calls_file)!r})
+p.write_text((p.read_text() if p.exists() else "") + "1\\n")
+print("429 rate limit exceeded", file=sys.stderr)
+sys.exit(1)
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    (repo / "harness.toml").write_text(
+        f"""
+[project]
+name = "demo"
+focus_branch = "main"
+worktree_dir = "../demo-wts"
+
+[review]
+max_rounds = 3
+
+[runners.b]
+kind = "shell"
+command = "{py}"
+args = ["{str(builder).replace(chr(92), '/')}", "{{prompt_file}}"]
+
+[runners.r]
+kind = "shell"
+command = "{py}"
+args = ["{str(reviewer).replace(chr(92), '/')}", "{{prompt_file}}"]
+
+[tiers.build]
+runner = "b"
+model = "m1"
+
+[tiers.review]
+runner = "r"
+model = "m2"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    cfg = load_config(repo)
+
+    task = create_task(cfg.tasks_path, "Infra failure test")
+    st = run_task(cfg, task)
+    assert st.status == "needs-human"
+    assert st.gate_reason == "infra"
+    assert st.review_rounds == 0
+    assert len(calls_file.read_text().splitlines()) == 2  # initial + 1 retry
+
+
+def test_tick_recovers_crashed_running_task_and_guards_done_rerun(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "harness.toml").write_text(
+        '[project]\nname = "demo"\nfocus_branch = "main"\nworktree_dir = "../demo-wts"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    cfg = load_config(repo)
+
+    t1 = create_task(cfg.tasks_path, "Crashed task")
+    st = load_state(cfg.state_path, t1.id)
+    st.status = "running"
+    save_state(cfg.state_path, st)
+    lp = task_lock_path(cfg.state_path, t1.id)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    lp.write_text("99999999\n", encoding="ascii")
+
+    tick_once(cfg)
+    recovered = load_state(cfg.state_path, t1.id)
+    assert recovered.status == "needs-human"
+    assert recovered.gate_reason == "infra"
+    assert not lp.exists()
+
+    # Guard against re-running a done task without --force
+    recovered.status = "done"
+    save_state(cfg.state_path, recovered)
+    with pytest.raises(ValueError, match="already done"):
+        run_task(cfg, t1)
+
+
+def test_land_task_supports_pr_mode_and_syncs_focus_branch(tmp_path: Path) -> None:
+    bare = tmp_path / "origin.git"
+    bare.mkdir(parents=True, exist_ok=True)
+    git(bare, "init", "--bare", "-b", "main")
+    repo = _init_repo(tmp_path / "repo")
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-u", "origin", "main")
+
+    # Mock gh that actually fast-forwards bare origin/main on `pr merge`
+    mock_gh = tmp_path / "mock_gh.py"
+    mock_gh.write_text(
+        f"""
+import subprocess, sys
+args = sys.argv[1:]
+if args[:2] == ["pr", "create"]:
+    print("https://github.com/example/demo/pull/55")
+    sys.exit(0)
+if args[:2] == ["pr", "merge"]:
+    subprocess.run(["git", "-C", {str(bare)!r}, "branch", "-f", "main", "task/T-001"], check=True)
+    print("merged")
+    sys.exit(0)
+print("ok")
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    (repo / "harness.toml").write_text(
+        f"""
+[project]
+name = "demo"
+focus_branch = "main"
+worktree_dir = "../demo-wts"
+
+[pr]
+enabled = true
+command = "{str(mock_gh).replace(chr(92), '/')}"
+remote = "origin"
+draft = true
+auto_merge = true
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    git(repo, "push", "origin", "main")
+    cfg = load_config(repo)
+
+    task = create_task(cfg.tasks_path, "Land via PR")
+    wt, _branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
+    (wt / "app.py").write_text("VALUE = 77\n", encoding="utf-8")
+    git(wt, "add", "app.py")
+    git(wt, "commit", "-m", "feat: 77")
+    expected_sha = head_sha(wt)
+
+    st = land_task(cfg, task)
+    assert st.status == "done"
+    assert st.pr_url == "https://github.com/example/demo/pull/55"
+    assert st.landed_commit == expected_sha
+    assert head_sha(cfg.root) == expected_sha
+    assert (cfg.root / "app.py").read_text(encoding="utf-8") == "VALUE = 77\n"
+
+
+def test_artifact_endpoint_sets_sandbox_csp_for_svg(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "harness.toml").write_text(
+        '[project]\nname = "demo"\nfocus_branch = "main"\nworktree_dir = "../demo-wts"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    cfg = load_config(repo)
+    art_dir = cfg.artifacts_path / "T-001"
+    art_dir.mkdir(parents=True, exist_ok=True)
+    (art_dir / "proof.svg").write_text("<svg><script>alert(1)</script></svg>", encoding="utf-8")
+
+    with _serve(cfg) as (port, _):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/task/T-001/artifacts/proof.svg") as resp:
+            assert resp.headers.get("Content-Security-Policy") == "sandbox"
+            assert resp.headers.get("X-Content-Type-Options") == "nosniff"

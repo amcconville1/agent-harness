@@ -165,6 +165,7 @@ let LAST_SIG = "";
 let TAB = "mission";
 let QUERY = "";
 let OPEN_TID = null;
+let OPEN_TASK_UPDATED = "";
 let LB_ITEMS = [];
 let LB_IDX = 0;
 let LB_ZOOM = false;
@@ -230,7 +231,11 @@ async function refresh(force = false) {
   pb.className = DATA.project.paused ? "btn warn" : "btn";
   render();
   const typingFeedback = document.activeElement?.id === "rcFeedback";
-  if (OPEN_TID && !typingFeedback && document.getElementById("drawer").classList.contains("open")) openDrawer(OPEN_TID);
+  if (OPEN_TID && !typingFeedback && document.getElementById("drawer").classList.contains("open")) {
+    const cur = DATA.tasks.find(x => x.id === OPEN_TID);
+    const sig = cur ? `${cur.status}|${cur.updated_at || ""}|${cur.note || ""}` : "";
+    if (force || sig !== OPEN_TASK_UPDATED) openDrawer(OPEN_TID);
+  }
 }
 
 function renderDiff(raw) {
@@ -322,7 +327,9 @@ function taskActions(t) {
     btns.push(`<button class="btn primary" data-act="ready" data-id="${esc(t.id)}">Mark Ready</button>`);
   }
   if (t.status === "ready") btns.push(`<button class="btn ok" data-act="run" data-id="${esc(t.id)}">▶ Run</button>`);
-  if (t.status === "needs-human") btns.push(`<button class="btn ok" data-act="approve" data-id="${esc(t.id)}">Approve &amp; Merge</button>`);
+  if (t.status === "needs-human" && !["escalation", "infra"].includes(String(t.gate_reason || "").toLowerCase())) {
+    btns.push(`<button class="btn ok" data-act="approve" data-id="${esc(t.id)}">Approve &amp; Merge</button>`);
+  }
   if (t.status === "done" && t.landed_commit) btns.push(`<button class="btn danger" data-act="revert" data-id="${esc(t.id)}">Revert</button>`);
   if (!["done", "parked", "running", "review"].includes(t.status)) btns.push(`<button class="btn" data-act="park" data-id="${esc(t.id)}">Park</button>`);
   return btns.join(" ");
@@ -333,8 +340,8 @@ function gateBadgeHtml(t) {
   const raw = String(t.gate_reason || "").toLowerCase();
   const reason = raw || (t.protected_paths?.length ? "protected" : (t.visual_gate_paths?.length || t.human_gate ? "visual" : ""));
   if (!reason) return "";
-  const labels = { visual: "Visual / Feel", protected: "Protected", escalation: "Escalation", manual: "Manual" };
-  const cls = labels[reason] ? `gate-${reason}` : "gate-manual";
+  const labels = { visual: "Visual / Feel", protected: "Protected", escalation: "Escalation", infra: "Infra", manual: "Manual" };
+  const cls = reason === "infra" ? "gate-escalation" : (labels[reason] ? `gate-${reason}` : "gate-manual");
   return `<span class="pill ${cls}">${esc(labels[reason] || reason)}</span>`;
 }
 
@@ -468,6 +475,7 @@ async function openDrawer(tid) {
   const t = DATA.tasks.find(x => x.id === tid);
   if (!t) return;
   OPEN_TID = tid;
+  OPEN_TASK_UPDATED = `${t.status}|${t.updated_at || ""}|${t.note || ""}`;
   const d = document.getElementById("drawer");
   const body = document.getElementById("drawerBody");
   setDrawerOpen(true);
@@ -614,10 +622,19 @@ function openNewTaskDrawer() {
 })();
 
 function render() {
+  const prevSearch = document.activeElement?.id === "searchBox" ? document.activeElement : null;
+  const selStart = prevSearch ? prevSearch.selectionStart : null;
+  const selEnd = prevSearch ? prevSearch.selectionEnd : null;
   const app = document.getElementById("app");
   app.innerHTML = TAB === "mission" ? renderMission() : TAB === "tasks" ? renderTasks() : renderSystem();
   const sb = document.getElementById("searchBox");
-  if (sb) sb.oninput = e => { QUERY = e.target.value; render(); document.getElementById("searchBox")?.focus(); };
+  if (sb) {
+    sb.oninput = e => { QUERY = e.target.value; render(); };
+    if (prevSearch) {
+      sb.focus();
+      if (selStart !== null && selEnd !== null) sb.setSelectionRange(selStart, selEnd);
+    }
+  }
 }
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {

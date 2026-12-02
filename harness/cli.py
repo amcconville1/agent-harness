@@ -8,9 +8,17 @@ import sys
 
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
-from .git_ops import GitError, current_branch, rebase_and_fast_forward, remove_worktree, revert_commit
-from .loop import land_task, review_and_revise_ticket, review_ticket, run_task, tick_once
-from .pr_ops import merge_pr, pr_auth_status, pr_available
+from .git_ops import GitError, current_branch, revert_commit
+from .loop import (
+    approve_task,
+    land_task,
+    request_changes,
+    review_and_revise_ticket,
+    review_ticket,
+    run_task,
+    tick_once,
+)
+from .pr_ops import pr_auth_status, pr_available
 from .runners import runner_available
 from .tasks import (
     create_task,
@@ -164,49 +172,15 @@ def cmd_task(args: argparse.Namespace) -> int:
         print(f"{args.id}: {st.status}")
         return 0
     if args.task_cmd == "approve":
-        st = load_state(cfg.state_path, args.id)
-        wt = cfg.resolved_worktree_dir / args.id
+        ok, st, err = approve_task(cfg, args.id, force=bool(args.force))
+        if not ok:
+            print(f"{args.id}: {err}")
+            return 1
         if cfg.pr_enabled and st.pr_url:
-            merged_pr = merge_pr(cfg, st.pr_url)
-            if not merged_pr.ok:
-                print(f"{args.id}: PR merge failed: {merged_pr.error}")
-                return 1
-            st.status = "done"
-            st.gate_reason = ""
-            st.protected_paths = []
-            st.visual_gate_paths = []
             label = f"PR #{st.pr_number}" if st.pr_number else st.pr_url
-            st.note = f"Approved & merged {label}"
-            save_state(cfg.state_path, st)
-            log_event(
-                cfg.state_path,
-                "pr.merged",
-                task=args.id,
-                url=st.pr_url,
-                number=st.pr_number,
-                method=cfg.pr_merge_method,
-            )
-            log_event(cfg.state_path, "task.done", task=args.id, pr_url=st.pr_url, pr_number=st.pr_number)
-            if wt.exists():
-                remove_worktree(cfg.root, wt)
             print(f"{args.id}: merged {label} ({st.pr_url})")
-            return 0
-        if not st.branch or not wt.exists():
-            print(f"{args.id}: no active worktree to approve/merge.")
-            return 1
-        merged = rebase_and_fast_forward(cfg.root, wt, st.branch, cfg.focus_branch)
-        if not merged.ok:
-            print(f"{args.id}: merge failed: {merged.error}")
-            return 1
-        st.status = "done"
-        st.landed_commit = merged.commit
-        st.gate_reason = ""
-        st.protected_paths = []
-        st.visual_gate_paths = []
-        st.note = f"Approved & merged {merged.commit[:8]}"
-        save_state(cfg.state_path, st)
-        remove_worktree(cfg.root, wt)
-        print(f"{args.id}: merged {merged.commit[:8]} onto {cfg.focus_branch}")
+        else:
+            print(f"{args.id}: merged {st.landed_commit[:8]} onto {cfg.focus_branch}")
         return 0
     if args.task_cmd == "land":
         task = _find_task(cfg, args.id)
@@ -225,21 +199,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         if not feedback:
             print("error: --feedback is required")
             return 1
-        st = load_state(cfg.state_path, args.id)
-        st.human_feedback.append(feedback)
-        st.status = "ready"
-        st.gate_reason = ""
-        st.protected_paths = []
-        st.visual_gate_paths = []
-        st.note = f"Changes requested: {feedback[:180]}"
-        save_state(cfg.state_path, st)
-        log_event(
-            cfg.state_path,
-            "task.changes_requested",
-            task=args.id,
-            feedback=feedback[:300],
-            rerun=bool(args.rerun),
-        )
+        request_changes(cfg, args.id, feedback, rerun=bool(args.rerun))
         if args.rerun:
             st = run_task(cfg, task)
             print(f"{st.id}: {st.status} — {st.note}")
@@ -273,6 +233,7 @@ def cmd_pause(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
     paused = args.cmd == "pause"
     set_paused(cfg.state_path, paused)
+    log_event(cfg.state_path, "board.pause", paused=paused, source="cli")
     print(f"{cfg.project_name}: {'paused' if paused else 'resumed'}")
     return 0
 
@@ -287,6 +248,7 @@ def cmd_revert(args: argparse.Namespace) -> int:
     st.status = "parked"
     st.note = f"Reverted {st.landed_commit[:8]} in {new_sha[:8]}"
     save_state(cfg.state_path, st)
+    log_event(cfg.state_path, "task.reverted", task=args.id, commit=new_sha, source="cli")
     print(f"{args.id}: reverted in {new_sha[:8]}")
     return 0
 
@@ -331,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("ready", "park", "approve", "review", "land", "request-changes"):
         sp = tsub.add_parser(name)
         sp.add_argument("id")
-        if name == "ready":
+        if name in ("ready", "approve"):
             sp.add_argument("--force", action="store_true")
         if name == "review":
             sp.add_argument("--revise", action="store_true")

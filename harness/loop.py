@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import re
-import subprocess
 import time
 
 from .config import CheckSpec, HarnessConfig, TierTarget
@@ -17,15 +15,23 @@ from .git_ops import (
     diff_text,
     ensure_worktree,
     fast_forward,
+    git,
+    has_remote,
+    head_sha,
     is_clean,
+    is_lock_stale,
     match_protected,
     merge_lock,
     push_branch,
     rebase_onto,
     remove_worktree,
+    repo_snapshot,
+    sync_focus_branch,
+    task_lock,
+    task_lock_path,
 )
 from .pr_ops import create_pr, mark_pr_ready, merge_pr, update_pr
-from .runners import RunResult, run_agent
+from .runners import run_agent, run_process_tree
 from .tasks import (
     Task,
     TaskState,
@@ -37,10 +43,29 @@ from .tasks import (
     render_pr_summary,
     save_pr_summary,
     save_state,
-    task_digest,
     ticket_review_current,
-    validate_task_template,
 )
+from .ticket_review import (
+    extract_review_reasons as _extract_review_reasons,
+    has_verdict as _has_verdict,
+    record_cost as _record_cost,
+    review_and_revise_ticket,
+    review_passed as _review_passed,
+    review_ticket,
+)
+
+__all__ = [
+    "CheckResult",
+    "approve_task",
+    "deps_met",
+    "land_task",
+    "request_changes",
+    "review_and_revise_ticket",
+    "review_ticket",
+    "run_project_checks",
+    "run_task",
+    "tick_once",
+]
 
 
 @dataclass(frozen=True)
@@ -79,12 +104,7 @@ def run_project_checks(
     *,
     artifacts_dir: Path | None = None,
 ) -> tuple[bool, list[CheckResult]]:
-    """Run all enabled checks from harness.toml plus any task-specific checks.
-
-    Checks marked `continue_on_fail = true` batch their failures together so builders can
-    fix all fast static errors in a single attempt; heavy checks (`continue_on_fail = false`)
-    are skipped once any prior check has failed.
-    """
+    """Run enabled checks from harness.toml plus task-specific checks, killing timed-out process trees."""
     results: list[CheckResult] = []
     specs: list[CheckSpec] = [c for c in cfg.checks if not c.gpu or cfg.gpu_checks_enabled]
     for i, cmd in enumerate(extra_checks or [], 1):
@@ -100,22 +120,19 @@ def run_project_checks(
             break
         t0 = time.monotonic()
         run_cwd = (cwd / spec.cwd).resolve()
-        try:
-            proc = subprocess.run(
-                spec.command,
-                cwd=str(run_cwd),
-                env=env,
-                shell=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                capture_output=True,
-                timeout=spec.timeout_s,
-            )
-            out = _trim_output(((proc.stdout or "") + "\n" + (proc.stderr or "")).strip())
-            res = CheckResult(spec.name, proc.returncode == 0, out, round(time.monotonic() - t0, 2))
-        except subprocess.TimeoutExpired:
-            res = CheckResult(spec.name, False, f"Timed out after {spec.timeout_s}s", round(time.monotonic() - t0, 2))
+        rc, raw_out, raw_err, timed_out = run_process_tree(
+            spec.command,
+            cwd=run_cwd,
+            env=env,
+            shell=True,
+            timeout_s=spec.timeout_s,
+        )
+        dur = round(time.monotonic() - t0, 2)
+        if timed_out:
+            res = CheckResult(spec.name, False, f"Timed out after {spec.timeout_s}s", dur)
+        else:
+            out = _trim_output((raw_out + "\n" + raw_err).strip())
+            res = CheckResult(spec.name, rc == 0, out, dur)
         results.append(res)
         if not res.ok:
             any_failed = True
@@ -199,247 +216,6 @@ def _review_prompt(
     )
 
 
-def _review_passed(output: str) -> bool:
-    if re.search(r"^\s*VERDICT:\s*(FIX|REVISE)\b", output, re.IGNORECASE | re.MULTILINE):
-        return False
-    return bool(re.search(r"^\s*VERDICT:\s*PASS\b", output, re.IGNORECASE | re.MULTILINE))
-
-
-def _ticket_review_prompt(cfg: HarnessConfig, task: Task, rules_text: str = "") -> str:
-    docs = ", ".join(cfg.docs) if cfg.docs else "AGENTS.md"
-    protected = ", ".join(cfg.protected) if cfg.protected else "(none)"
-    checks = ", ".join(c.name for c in cfg.checks) or "(none)"
-    rules_block = f"\n## Project Ticket Ruleset ({cfg.ticket_rules})\n{rules_text.strip()}\n" if rules_text.strip() else ""
-    return (
-        f"Pre-build ticket review for task {task.id}: {task.title}\n"
-        f"Project: {cfg.project_name} (key docs: {docs}).\n"
-        "You are a read-only ticket reviewer running BEFORE any builder starts. Do NOT edit files or commit.\n"
-        "Inspect the actual codebase (especially the listed `Files to read` and related modules) before judging.\n\n"
-        "Evaluate this ticket on:\n"
-        "1. **Already exists / minimal change**: Does this capability already exist in the repo? "
-        "Is the ticket proposing a brand-new system when extending or altering an existing module solves it?\n"
-        "2. **Definition of done & scope**: Are `Done when` items concrete, observable, and falsifiable? "
-        "Is `Out of scope` bounded?\n"
-        "3. **Test plan**: Are the tests/checks real, accurate to this repo's actual tools/tests, and actionable?\n"
-        "4. **Robustness & second-order effects**: What breaks, degrades, leaks, or creates hidden coupling after this lands?\n"
-        "5. **Safety & rules**: Does it respect protected paths, existing decisions, and the project ruleset?\n\n"
-        f"Configured automated checks: {checks}\n"
-        f"Protected paths: {protected}\n"
-        f"{rules_block}\n"
-        "Only block on real specification flaws (not minor wording preferences). "
-        "Output either `VERDICT: PASS` on its own line, or `VERDICT: REVISE` followed by concrete "
-        "`[category] description` blockers where category is one of "
-        "`already-exists`, `scope`, `done-when`, `testing`, `robustness`, `safety`, `template`, `other`.\n\n"
-        f"## Ticket ({task.id})\n"
-        f"Title: {task.title}\n"
-        f"Brief: {task.brief or '(none)'}\n"
-        f"Depends on: {', '.join(task.depends_on) or '(none)'}\n"
-        f"Extra checks: {', '.join(task.checks) or '(none)'}\n\n"
-        f"{task.body}\n"
-    )
-
-
-def review_ticket(cfg: HarnessConfig, task: Task) -> tuple[bool, list[str], str]:
-    """Review a task specification before build: fast template check + read-only codebase review."""
-    st = load_state(cfg.state_path, task.id)
-    digest = task_digest(task)
-
-    template_issues = validate_task_template(task)
-    if template_issues:
-        st.ticket_review = "revise"
-        st.ticket_digest = digest
-        st.ticket_findings = template_issues[:5]
-        st.note = f"Ticket template needs work ({len(template_issues)} issue(s))"
-        save_state(cfg.state_path, st)
-        log_event(
-            cfg.state_path,
-            "ticket_review.end",
-            task=task.id,
-            passed=False,
-            stage="template",
-            categories=["template"],
-            findings=st.ticket_findings,
-        )
-        return False, st.ticket_findings, "\n".join(st.ticket_findings)
-
-    tier = cfg.tiers.get("review") or cfg.tiers.get("fast")
-    if tier is None:
-        raise ValueError("Missing [tiers.review] (or [tiers.fast]) in harness.toml for ticket review")
-
-    rules_text = ""
-    if cfg.ticket_rules:
-        rules_path = (cfg.root / cfg.ticket_rules).resolve()
-        if not rules_path.is_file():
-            raise ValueError(f"Configured review.ticket_rules not found: {cfg.ticket_rules}")
-        rules_text = rules_path.read_text(encoding="utf-8")
-
-    rev = run_agent(
-        cfg.runners[tier.runner],
-        tier.model,
-        _ticket_review_prompt(cfg, task, rules_text),
-        cfg.root,
-        readonly=True,
-    )
-    _record_cost(st, rev)
-    out = (rev.stdout or rev.stderr or "").strip()
-    passed = rev.ok and _review_passed(out)
-    categories, findings = ([], []) if passed else _extract_review_reasons(out)
-    if not passed and not findings:
-        findings = [f"Ticket reviewer exited {rev.exit_code} without VERDICT: PASS"]
-        categories = ["other"]
-
-    st.ticket_review = "pass" if passed else "revise"
-    st.ticket_digest = digest
-    st.ticket_findings = findings
-    st.note = "Ticket review passed" if passed else f"Ticket needs revision ({len(findings)} blocker(s))"
-    save_state(cfg.state_path, st)
-    log_event(
-        cfg.state_path,
-        "ticket_review.end",
-        task=task.id,
-        passed=passed,
-        stage="agent",
-        categories=categories,
-        findings=findings,
-        duration_s=rev.duration_s,
-        runner=rev.runner,
-        model=rev.model,
-        cost_usd=rev.cost_usd,
-    )
-    return passed, findings, out
-
-
-def _ticket_revise_prompt(
-    cfg: HarnessConfig, task: Task, findings: list[str], revise_round: int
-) -> str:
-    docs = ", ".join(cfg.docs) if cfg.docs else "AGENTS.md"
-    target = str(task.path) if task.path else f"{cfg.tasks_dir}/{task.id}.md"
-    blockers = "\n".join(f"- {f}" for f in findings) or "- Address ticket review feedback."
-    return (
-        f"Ticket revision round {revise_round} for task {task.id}: {task.title}\n"
-        f"Project: {cfg.project_name} (key docs: {docs}).\n"
-        f"Edit ONLY the ticket file `{target}` to address the findings below. "
-        "Do NOT edit any source/code files and do NOT create git commits.\n"
-        "Preserve the `+++ ... +++` TOML frontmatter and the two-part Markdown template "
-        "(`## Summary`, `## Source`, `## Done when`, `## Out of scope`, and "
-        "`<details><summary>Agent Context</summary>` with `## Files to read`, `## Test plan`, `## Evidence`).\n"
-        "Inspect the codebase if needed so paths, scope, and test commands are accurate.\n\n"
-        f"## Review Findings to Fix\n{blockers}\n\n"
-        f"## Current Ticket ({task.id})\n{task.body}\n"
-    )
-
-
-def review_and_revise_ticket(
-    cfg: HarnessConfig,
-    task: Task,
-    *,
-    auto_revise: bool | None = None,
-) -> tuple[bool, list[str], str]:
-    """Run ticket review and optionally auto-revise up to `cfg.ticket_review_max_rounds`."""
-    current = task
-    passed, findings, out = review_ticket(cfg, current)
-    do_revise = cfg.auto_revise_ticket if auto_revise is None else auto_revise
-    if passed or not do_revise or current.path is None:
-        return passed, findings, out
-
-    reviser_tier = cfg.tiers.get("fast") or cfg.tiers.get("build")
-    if reviser_tier is None:
-        raise ValueError("Missing [tiers.fast] (or [tiers.build]) in harness.toml for ticket revision")
-
-    for revise_round in range(1, cfg.ticket_review_max_rounds + 1):
-        rev_res = run_agent(
-            cfg.runners[reviser_tier.runner],
-            reviser_tier.model,
-            _ticket_revise_prompt(cfg, current, findings, revise_round),
-            cfg.root,
-            readonly=False,
-            extra_env=cfg.loop_env,
-        )
-        st = load_state(cfg.state_path, current.id)
-        _record_cost(st, rev_res)
-        save_state(cfg.state_path, st)
-
-        parse_err = ""
-        if rev_res.ok:
-            try:
-                current = parse_task_file(current.path)
-            except ValueError as exc:
-                parse_err = str(exc)
-
-        ev_extra = {"error": parse_err} if parse_err else {}
-        log_event(
-            cfg.state_path,
-            "ticket_review.revise",
-            task=current.id,
-            round=revise_round,
-            ok=rev_res.ok and not parse_err,
-            duration_s=rev_res.duration_s,
-            runner=rev_res.runner,
-            model=rev_res.model,
-            cost_usd=rev_res.cost_usd,
-            **ev_extra,
-        )
-        if not rev_res.ok:
-            findings = [f"[other] Ticket reviser exited {rev_res.exit_code}", *findings][:5]
-            break
-        if parse_err:
-            findings = [f"[template] Ticket reviser produced invalid frontmatter: {parse_err}"]
-            break
-
-        passed, findings, out = review_ticket(cfg, current)
-        if passed:
-            return True, [], out
-
-    st = load_state(cfg.state_path, current.id)
-    st.ticket_review = "revise"
-    st.ticket_findings = findings
-    st.note = (
-        f"Ticket review failed after {cfg.ticket_review_max_rounds} revision round(s) "
-        f"({len(findings)} blocker(s))"
-    )
-    save_state(cfg.state_path, st)
-    return False, findings, out
-
-
-_REASON_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("missing-test", ("test", "coverage", "assert", "regression")),
-    ("safety", ("unwrap", "panic", "crash", "leak", "security", "unsafe", "injection")),
-    ("bloat", ("bloat", "unused", "dead", "over-engineer", "duplicate", "redundant")),
-    ("criteria", ("criteria", "requirement", "missing", "spec")),
-    ("style", ("format", "lint", "naming", "doc", "comment", "clippy")),
-    ("bug", ("bug", "wrong", "broken", "fail", "error", "edge case", "race")),
-)
-
-
-def _extract_review_reasons(output: str) -> tuple[list[str], list[str]]:
-    """Extract categorized rejection reasons and concise finding lines from a FIX/REVISE review."""
-    tagged: list[tuple[str, str]] = []
-    fallback: list[tuple[str, str]] = []
-    for raw in output.splitlines():
-        line = raw.strip().lstrip("-* ").strip()
-        if not line or line.upper().startswith("VERDICT:"):
-            continue
-        clean = re.sub(r"^\*\*(\[[a-z-]+\])\*\*", r"\1", line, flags=re.IGNORECASE)
-        m = re.match(r"^\[([a-z-]+)\]\s*", clean, re.IGNORECASE)
-        if m:
-            tagged.append((m.group(1).lower(), clean[:300]))
-        else:
-            low = clean.lower()
-            cat = "other"
-            for cand, words in _REASON_HINTS:
-                if any(w in low for w in words):
-                    cat = cand
-                    break
-            fallback.append((cat, clean[:300]))
-    picked = (tagged or fallback)[:5]
-    return sorted({c for c, _ in picked}), [f for _, f in picked]
-
-
-def _record_cost(st: TaskState, res: RunResult) -> None:
-    if res.cost_usd is not None:
-        st.cost_usd += res.cost_usd
-
-
 def _write_pr_summary(
     cfg: HarnessConfig,
     task: Task,
@@ -491,494 +267,6 @@ def _evaluate_human_gate(
     return "", protected_hits, visual_hits, ""
 
 
-def run_task(
-    cfg: HarnessConfig,
-    task: Task,
-    *,
-    approved_protected: bool = False,
-    force: bool = False,
-) -> TaskState:
-    """Execute one task end-to-end: [ticket review ->] worktree -> build -> checks -> cross-model review -> merge."""
-    st = load_state(cfg.state_path, task.id)
-    if cfg.require_ticket_review and not force and not ticket_review_current(task, st):
-        passed, findings, _ = review_and_revise_ticket(cfg, task)
-        st = load_state(cfg.state_path, task.id)
-        if not passed:
-            summary = "; ".join(findings[:3]) or "revise ticket before running"
-            return _pause_for_human(cfg, st, f"Ticket review failed: {summary[:300]}", reason="escalation")
-        if task.path and task.path.is_file():
-            task = parse_task_file(task.path)
-
-    build_tier = _pick_tier(cfg, "build")
-    review_tier = cfg.tiers.get("review")
-    if review_tier and cfg.review_require_different:
-        if (review_tier.runner, review_tier.model) == (build_tier.runner, build_tier.model):
-            raise ValueError("review tier must use a different runner or model than build tier")
-
-    wt, branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
-    st.branch = branch
-    st.status = "running"
-    st.gate_reason = ""
-    st.protected_paths = []
-    st.visual_gate_paths = []
-    st.note = ""
-    save_state(cfg.state_path, st)
-    log_event(cfg.state_path, "task.start", task=task.id, branch=branch)
-
-    feedback = ""
-    prior_findings: list[str] = []
-    review_history: list[dict] = []
-    review_rounds = 0
-    build_failures = 0
-
-    for attempt in range(1, cfg.build_max_attempts + cfg.review_max_rounds + 1):
-        st.attempts = attempt
-        st.executed_by = f"{build_tier.runner}:{build_tier.model}"
-        save_state(cfg.state_path, st)
-
-        res = run_agent(
-            cfg.runners[build_tier.runner],
-            build_tier.model,
-            _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback),
-            wt,
-            readonly=False,
-            extra_env=cfg.loop_env,
-        )
-        _record_cost(st, res)
-        log_event(
-            cfg.state_path,
-            "build.end",
-            task=task.id,
-            attempt=attempt,
-            ok=res.ok,
-            duration_s=res.duration_s,
-            runner=res.runner,
-            model=res.model,
-            cost_usd=res.cost_usd,
-        )
-        if not res.ok:
-            build_failures += 1
-            feedback = f"Build agent exited {res.exit_code}:\n{(res.stderr or res.stdout)[-2000:]}"
-            if build_failures >= cfg.build_max_attempts:
-                return _pause_for_human(cfg, st, f"Build failed {build_failures} times: {feedback[:300]}")
-            continue
-
-        if not is_clean(wt):
-            feedback = "Worktree has uncommitted files. Please commit your changes on this branch."
-            continue
-
-        files = changed_files(wt, cfg.focus_branch)
-        if not files:
-            return _pause_for_human(cfg, st, "Builder exited cleanly but made no commits.")
-
-        checks_ok, check_results = run_project_checks(
-            cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
-        )
-        log_event(
-            cfg.state_path,
-            "checks.end",
-            task=task.id,
-            attempt=attempt,
-            ok=checks_ok,
-            steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results],
-        )
-        if not checks_ok:
-            build_failures += 1
-            failed_names, detail = _format_check_failures(check_results)
-            feedback = detail
-            if build_failures >= cfg.build_max_attempts:
-                return _pause_for_human(cfg, st, f"Checks still red (`{failed_names}`): {detail[:300]}")
-            continue
-
-        pr_title = f"{task.id}: {task.title}"
-        if cfg.pr_enabled:
-            summary_path = _write_pr_summary(cfg, task, st, files, check_results, review_history)
-            try:
-                push_branch(wt, cfg.pr_remote, branch)
-            except GitError as exc:
-                return _pause_for_human(cfg, st, f"Push failed: {str(exc)[:300]}")
-            if not st.pr_url:
-                pr = create_pr(cfg, branch, pr_title, summary_path, draft=cfg.pr_draft)
-                if not pr.ok:
-                    return _pause_for_human(cfg, st, f"PR creation failed: {pr.error[:300]}")
-                st.pr_url = pr.url
-                st.pr_number = pr.number
-                save_state(cfg.state_path, st)
-                log_event(
-                    cfg.state_path,
-                    "pr.created",
-                    task=task.id,
-                    url=pr.url,
-                    number=pr.number,
-                    draft=cfg.pr_draft,
-                )
-            else:
-                upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
-                if not upd.ok:
-                    return _pause_for_human(cfg, st, f"PR update failed: {upd.error[:300]}")
-                log_event(
-                    cfg.state_path,
-                    "pr.updated",
-                    task=task.id,
-                    url=st.pr_url,
-                    number=st.pr_number,
-                    attempt=attempt,
-                )
-
-        # Cross-model review (never auto-merge an unreviewed fix after max_rounds)
-        if review_tier:
-            review_rounds += 1
-            st.status = "review"
-            st.review_rounds = review_rounds
-            st.reviewed_by = f"{review_tier.runner}:{review_tier.model}"
-            save_state(cfg.state_path, st)
-
-            checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
-            rev = run_agent(
-                cfg.runners[review_tier.runner],
-                review_tier.model,
-                _review_prompt(
-                    task,
-                    diff_text(wt, cfg.focus_branch),
-                    review_rounds,
-                    prior_findings=prior_findings,
-                    checks_summary=checks_summary,
-                ),
-                wt,
-                readonly=True,
-            )
-            _record_cost(st, rev)
-            passed = rev.ok and _review_passed(rev.stdout)
-            categories, findings = ([], []) if passed else _extract_review_reasons(rev.stdout or rev.stderr)
-            review_history.append({"round": review_rounds, "passed": passed, "findings": findings})
-            log_event(
-                cfg.state_path,
-                "review.end",
-                task=task.id,
-                round=review_rounds,
-                passed=passed,
-                categories=categories,
-                findings=findings,
-                duration_s=rev.duration_s,
-                runner=rev.runner,
-                model=rev.model,
-                cost_usd=rev.cost_usd,
-            )
-            if not passed:
-                if review_rounds >= cfg.review_max_rounds:
-                    summary = "; ".join(findings[:2]) or "review did not pass"
-                    note = f"Review failed {review_rounds} rounds (human review required): {summary[:260]}"
-                    st.status = "needs-human"
-                    st.note = note
-                    _write_pr_summary(cfg, task, st, files, check_results, review_history)
-                    return _pause_for_human(cfg, st, note)
-                prior_findings = findings
-                feedback = f"Review round {review_rounds} findings:\n{(rev.stdout or rev.stderr)[-3000:]}"
-                st.status = "running"
-                save_state(cfg.state_path, st)
-                continue
-
-        # 3-tier human gate (protected > visual/feel > auto-merge) & PR summary
-        gate_reason, protected_hits, visual_hits, gate_note = _evaluate_human_gate(
-            cfg,
-            task,
-            files,
-            approved_protected=approved_protected,
-            pr_url=st.pr_url if cfg.pr_enabled else "",
-        )
-        if cfg.pr_enabled:
-            if gate_reason:
-                st.protected_paths = protected_hits if gate_reason == "protected" else []
-                st.visual_gate_paths = visual_hits if gate_reason == "visual" else []
-                pause_reason = gate_reason
-                pause_note = gate_note
-            elif not cfg.pr_auto_merge:
-                pause_reason = "manual"
-                pause_note = (
-                    f"PR ready for human merge ({st.pr_url}). "
-                    f"Approve on Mission Control or `harness task approve {task.id}`."
-                )
-            else:
-                pause_reason = ""
-                pause_note = ""
-
-            if pause_note:
-                st.status = "needs-human"
-                st.gate_reason = pause_reason
-                st.note = pause_note
-            summary_path = _write_pr_summary(
-                cfg, task, st, files, check_results, review_history, protected_hits=protected_hits
-            )
-            upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
-            if not upd.ok:
-                return _pause_for_human(cfg, st, f"PR update failed: {upd.error[:300]}")
-            log_event(
-                cfg.state_path,
-                "pr.updated",
-                task=task.id,
-                url=st.pr_url,
-                number=st.pr_number,
-                stage="post-review",
-            )
-            if cfg.pr_draft:
-                rdy = mark_pr_ready(cfg, st.pr_url)
-                if not rdy.ok:
-                    return _pause_for_human(cfg, st, f"PR ready failed: {rdy.error[:300]}")
-                log_event(cfg.state_path, "pr.ready", task=task.id, url=st.pr_url, number=st.pr_number)
-
-            if pause_note:
-                return _pause_for_human(cfg, st, pause_note, reason=pause_reason)
-
-            mrg = merge_pr(cfg, st.pr_url)
-            if not mrg.ok:
-                return _pause_for_human(cfg, st, f"PR merge failed ({st.pr_url}): {mrg.error[:300]}")
-            st.status = "done"
-            st.gate_reason = ""
-            st.protected_paths = []
-            st.visual_gate_paths = []
-            label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
-            st.note = f"Merged {label} onto {cfg.focus_branch}"
-            save_state(cfg.state_path, st)
-            _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=[])
-            log_event(
-                cfg.state_path,
-                "pr.merged",
-                task=task.id,
-                url=st.pr_url,
-                number=st.pr_number,
-                method=cfg.pr_merge_method,
-            )
-            log_event(cfg.state_path, "task.done", task=task.id, pr_url=st.pr_url, pr_number=st.pr_number)
-            remove_worktree(cfg.root, wt)
-            return st
-
-        if gate_reason:
-            st.protected_paths = protected_hits if gate_reason == "protected" else []
-            st.visual_gate_paths = visual_hits if gate_reason == "visual" else []
-            st.status = "needs-human"
-            st.gate_reason = gate_reason
-            st.note = gate_note
-            _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
-            return _pause_for_human(cfg, st, gate_note, reason=gate_reason)
-
-        _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
-
-        # Serialized rebase -> verify merged result -> fast-forward
-        final_checks = check_results
-        try:
-            with merge_lock(cfg.state_path / "merge.lock"):
-                if not is_clean(cfg.root, ignore_untracked=True):
-                    return _pause_for_human(
-                        cfg,
-                        st,
-                        f"Primary repo {cfg.root} has uncommitted tracked changes; commit or stash first.",
-                    )
-                rebased_ok, moved, rebased_info = rebase_onto(wt, cfg.focus_branch)
-                if not rebased_ok:
-                    return _pause_for_human(cfg, st, rebased_info)
-
-                if moved:
-                    post_ok, post_results = run_project_checks(
-                        cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
-                    )
-                    log_event(
-                        cfg.state_path,
-                        "checks.post_rebase",
-                        task=task.id,
-                        attempt=attempt,
-                        sha=rebased_info,
-                        ok=post_ok,
-                        steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in post_results],
-                    )
-                    if not post_ok:
-                        build_failures += 1
-                        failed_names, detail = _format_check_failures(post_results)
-                        feedback = (
-                            f"Post-rebase check(s) `{failed_names}` failed on {rebased_info[:8]} "
-                            f"(after rebasing onto `{cfg.focus_branch}`):\n{detail}"
-                        )
-                        if build_failures >= cfg.build_max_attempts:
-                            return _pause_for_human(
-                                cfg,
-                                st,
-                                f"Post-rebase check `{failed_names}` failed on {rebased_info[:8]}: {detail[:260]}",
-                            )
-                        st.status = "running"
-                        save_state(cfg.state_path, st)
-                        continue
-                    final_checks = post_results
-
-                merged = fast_forward(cfg.root, wt, branch, cfg.focus_branch)
-        except GitError as exc:
-            return _pause_for_human(cfg, st, str(exc))
-
-        if not merged.ok:
-            return _pause_for_human(cfg, st, merged.error)
-
-        st.status = "done"
-        st.landed_commit = merged.commit
-        st.gate_reason = ""
-        st.protected_paths = []
-        st.visual_gate_paths = []
-        st.note = f"Merged {merged.commit[:8]} onto {cfg.focus_branch}"
-        save_state(cfg.state_path, st)
-        _write_pr_summary(cfg, task, st, files, final_checks, review_history, protected_hits=[])
-        log_event(cfg.state_path, "task.done", task=task.id, commit=merged.commit)
-        remove_worktree(cfg.root, wt)
-        return st
-
-    return _pause_for_human(cfg, st, "Exceeded maximum build/review iterations.")
-
-
-def land_task(
-    cfg: HarnessConfig,
-    task: Task,
-    *,
-    approved_protected: bool = False,
-) -> TaskState:
-    """Run checks -> independent review -> 3-tier gate -> auto-merge on an existing task worktree."""
-    st = load_state(cfg.state_path, task.id)
-    wt = cfg.resolved_worktree_dir / task.id
-    if not wt.exists():
-        return _pause_for_human(cfg, st, f"No worktree found at {wt}", reason="escalation")
-    branch = st.branch or current_branch(wt)
-    st.branch = branch
-    if not is_clean(wt):
-        return _pause_for_human(cfg, st, "Worktree has uncommitted changes; commit before landing.", reason="escalation")
-
-    files = changed_files(wt, cfg.focus_branch)
-    if not files:
-        return _pause_for_human(cfg, st, "Worktree has no commits ahead of focus branch.", reason="escalation")
-
-    st.status = "running"
-    st.gate_reason = ""
-    st.protected_paths = []
-    st.visual_gate_paths = []
-    st.note = ""
-    save_state(cfg.state_path, st)
-    log_event(cfg.state_path, "task.land.start", task=task.id, branch=branch)
-
-    checks_ok, check_results = run_project_checks(
-        cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
-    )
-    log_event(
-        cfg.state_path,
-        "checks.end",
-        task=task.id,
-        attempt=st.attempts or 1,
-        ok=checks_ok,
-        steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results],
-    )
-    if not checks_ok:
-        failed_names, detail = _format_check_failures(check_results)
-        return _pause_for_human(cfg, st, f"Checks red (`{failed_names}`): {detail[:300]}", reason="escalation")
-
-    review_history: list[dict] = []
-    review_tier = cfg.tiers.get("review")
-    if review_tier:
-        st.status = "review"
-        st.review_rounds += 1
-        st.reviewed_by = f"{review_tier.runner}:{review_tier.model}"
-        save_state(cfg.state_path, st)
-        checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
-        rev = run_agent(
-            cfg.runners[review_tier.runner],
-            review_tier.model,
-            _review_prompt(task, diff_text(wt, cfg.focus_branch), st.review_rounds, checks_summary=checks_summary),
-            wt,
-            readonly=True,
-        )
-        _record_cost(st, rev)
-        passed = rev.ok and _review_passed(rev.stdout)
-        categories, findings = ([], []) if passed else _extract_review_reasons(rev.stdout or rev.stderr)
-        review_history.append({"round": st.review_rounds, "passed": passed, "findings": findings})
-        log_event(
-            cfg.state_path,
-            "review.end",
-            task=task.id,
-            round=st.review_rounds,
-            passed=passed,
-            categories=categories,
-            findings=findings,
-            duration_s=rev.duration_s,
-            runner=rev.runner,
-            model=rev.model,
-            cost_usd=rev.cost_usd,
-        )
-        if not passed:
-            summary = "; ".join(findings[:2]) or "review did not pass"
-            note = f"Review requested fixes: {summary[:260]}"
-            st.status = "needs-human"
-            st.gate_reason = "escalation"
-            st.note = note
-            _write_pr_summary(cfg, task, st, files, check_results, review_history)
-            return _pause_for_human(cfg, st, note, reason="escalation")
-
-    gate_reason, protected_hits, visual_hits, gate_note = _evaluate_human_gate(
-        cfg, task, files, approved_protected=approved_protected
-    )
-    if gate_reason:
-        st.protected_paths = protected_hits if gate_reason == "protected" else []
-        st.visual_gate_paths = visual_hits if gate_reason == "visual" else []
-        st.status = "needs-human"
-        st.gate_reason = gate_reason
-        st.note = gate_note
-        _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
-        return _pause_for_human(cfg, st, gate_note, reason=gate_reason)
-
-    final_checks = check_results
-    try:
-        with merge_lock(cfg.state_path / "merge.lock"):
-            if not is_clean(cfg.root, ignore_untracked=True):
-                return _pause_for_human(
-                    cfg,
-                    st,
-                    f"Primary repo {cfg.root} has uncommitted tracked changes; commit or stash first.",
-                )
-            rebased_ok, moved, rebased_info = rebase_onto(wt, cfg.focus_branch)
-            if not rebased_ok:
-                return _pause_for_human(cfg, st, rebased_info)
-            if moved:
-                post_ok, post_results = run_project_checks(
-                    cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
-                )
-                log_event(
-                    cfg.state_path,
-                    "checks.post_rebase",
-                    task=task.id,
-                    attempt=st.attempts or 1,
-                    sha=rebased_info,
-                    ok=post_ok,
-                    steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in post_results],
-                )
-                if not post_ok:
-                    failed_names, detail = _format_check_failures(post_results)
-                    return _pause_for_human(
-                        cfg,
-                        st,
-                        f"Post-rebase check `{failed_names}` failed on {rebased_info[:8]}: {detail[:260]}",
-                    )
-                final_checks = post_results
-            merged = fast_forward(cfg.root, wt, branch, cfg.focus_branch)
-    except GitError as exc:
-        return _pause_for_human(cfg, st, str(exc))
-
-    if not merged.ok:
-        return _pause_for_human(cfg, st, merged.error)
-
-    st.status = "done"
-    st.landed_commit = merged.commit
-    st.gate_reason = ""
-    st.protected_paths = []
-    st.visual_gate_paths = []
-    st.note = f"Merged {merged.commit[:8]} onto {cfg.focus_branch}"
-    save_state(cfg.state_path, st)
-    _write_pr_summary(cfg, task, st, files, final_checks, review_history, protected_hits=[])
-    log_event(cfg.state_path, "task.done", task=task.id, commit=merged.commit)
-    remove_worktree(cfg.root, wt)
-    return st
-
-
 def _pause_for_human(
     cfg: HarnessConfig,
     st: TaskState,
@@ -994,6 +282,680 @@ def _pause_for_human(
     return st
 
 
+def _sync_draft_pr(
+    cfg: HarnessConfig,
+    task: Task,
+    st: TaskState,
+    wt: Path,
+    branch: str,
+    files: list[str],
+    check_results: list[CheckResult],
+    review_history: list[dict],
+    attempt: int,
+) -> str | None:
+    """Push branch and create or update the Draft PR. Returns error message or None."""
+    pr_title = f"{task.id}: {task.title}"
+    summary_path = _write_pr_summary(cfg, task, st, files, check_results, review_history)
+    try:
+        push_branch(wt, cfg.pr_remote, branch)
+    except GitError as exc:
+        return f"Push failed: {str(exc)[:300]}"
+    if not st.pr_url:
+        pr = create_pr(cfg, branch, pr_title, summary_path, draft=cfg.pr_draft)
+        if not pr.ok:
+            return f"PR creation failed: {pr.error[:300]}"
+        st.pr_url = pr.url
+        st.pr_number = pr.number
+        save_state(cfg.state_path, st)
+        log_event(cfg.state_path, "pr.created", task=task.id, url=pr.url, number=pr.number, draft=cfg.pr_draft)
+    else:
+        upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
+        if not upd.ok:
+            return f"PR update failed: {upd.error[:300]}"
+        log_event(cfg.state_path, "pr.updated", task=task.id, url=st.pr_url, number=st.pr_number, attempt=attempt)
+    return None
+
+
+def _run_code_review(
+    cfg: HarnessConfig,
+    task: Task,
+    st: TaskState,
+    wt: Path,
+    review_tier: TierTarget,
+    round_num: int,
+    check_results: list[CheckResult],
+    *,
+    prior_findings: list[str] | None = None,
+) -> tuple[str, list[str], str]:
+    """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output)."""
+    st.status = "review"
+    st.reviewed_by = f"{review_tier.runner}:{review_tier.model}"
+    save_state(cfg.state_path, st)
+
+    checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
+    prompt = _review_prompt(
+        task,
+        diff_text(wt, cfg.focus_branch),
+        round_num,
+        prior_findings=prior_findings,
+        checks_summary=checks_summary,
+    )
+    for try_idx in range(2):
+        before = repo_snapshot(wt)
+        rev = run_agent(
+            cfg.runners[review_tier.runner],
+            review_tier.model,
+            prompt,
+            wt,
+            readonly=True,
+            extra_env=cfg.loop_env,
+        )
+        after = repo_snapshot(wt)
+        _record_cost(st, rev)
+        if before != after:
+            return "infra", ["[safety] Read-only code reviewer modified the worktree."], rev.stdout or rev.stderr
+
+        out = (rev.stdout or "").strip()
+        if rev.ok and _has_verdict(out):
+            passed = _review_passed(out)
+            categories, findings = ([], []) if passed else _extract_review_reasons(out)
+            st.review_rounds = round_num
+            log_event(
+                cfg.state_path,
+                "review.end",
+                task=task.id,
+                round=round_num,
+                passed=passed,
+                categories=categories,
+                findings=findings,
+                duration_s=rev.duration_s,
+                runner=rev.runner,
+                model=rev.model,
+                cost_usd=rev.cost_usd,
+            )
+            return ("pass" if passed else "fix"), findings, out
+
+        if try_idx == 0:
+            continue
+        detail = (rev.stderr or rev.stdout or f"exit {rev.exit_code}").strip()[:240]
+        log_event(
+            cfg.state_path,
+            "review.infra_error",
+            task=task.id,
+            round=round_num,
+            exit_code=rev.exit_code,
+            timed_out=rev.timed_out,
+            duration_s=rev.duration_s,
+            runner=rev.runner,
+            model=rev.model,
+            cost_usd=rev.cost_usd,
+            error=detail,
+        )
+        return "infra", [f"Reviewer failed ({detail})"], detail
+    return "infra", ["Reviewer failed"], ""
+
+
+def _rebase_and_verify_pr_branch(
+    cfg: HarnessConfig,
+    task: Task,
+    wt: Path,
+    branch: str,
+    attempt: int,
+) -> tuple[bool, list[CheckResult] | None, str]:
+    """If remote focus_branch moved, rebase wt onto it, re-run checks, and push. Returns (ok, post_results, err)."""
+    if not has_remote(cfg.root, cfg.pr_remote):
+        return True, None, ""
+    try:
+        git(wt, "fetch", cfg.pr_remote, cfg.focus_branch)
+    except GitError:
+        return True, None, ""
+    remote_ref = f"{cfg.pr_remote}/{cfg.focus_branch}"
+    rebased_ok, moved, rebased_info = rebase_onto(wt, remote_ref)
+    if not rebased_ok:
+        return False, None, rebased_info
+    if not moved:
+        return True, None, ""
+    post_ok, post_results = run_project_checks(cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id)
+    log_event(
+        cfg.state_path,
+        "checks.post_rebase",
+        task=task.id,
+        attempt=attempt,
+        sha=rebased_info,
+        ok=post_ok,
+        steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in post_results],
+    )
+    if not post_ok:
+        failed_names, detail = _format_check_failures(post_results)
+        return False, post_results, f"Post-rebase check `{failed_names}` failed on {rebased_info[:8]}: {detail[:260]}"
+    try:
+        push_branch(wt, cfg.pr_remote, branch)
+    except GitError as exc:
+        return False, post_results, f"Post-rebase push failed: {str(exc)[:300]}"
+    return True, post_results, ""
+
+
+def _complete_pr_merge(
+    cfg: HarnessConfig,
+    task: Task | None,
+    st: TaskState,
+    wt: Path,
+    *,
+    files: list[str] | None = None,
+    check_results: list[CheckResult] | None = None,
+    review_history: list[dict] | None = None,
+    note_prefix: str = "Merged",
+) -> tuple[bool, str]:
+    """Merge an open PR, sync local focus_branch, record landed_commit, log events, and remove worktree."""
+    pre_sha = ""
+    try:
+        pre_sha = head_sha(cfg.root)
+    except GitError:
+        pass
+    mrg = merge_pr(cfg, st.pr_url)
+    if not mrg.ok:
+        return False, mrg.error
+    synced = sync_focus_branch(cfg.root, cfg.pr_remote, cfg.focus_branch)
+    if synced and synced != pre_sha:
+        st.landed_commit = synced
+    st.status = "done"
+    st.gate_reason = ""
+    st.protected_paths = []
+    st.visual_gate_paths = []
+    label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
+    st.note = f"{note_prefix} {label} onto {cfg.focus_branch}"
+    save_state(cfg.state_path, st)
+    if task is not None:
+        _write_pr_summary(cfg, task, st, files or [], check_results or [], review_history or [], protected_hits=[])
+    log_event(
+        cfg.state_path,
+        "pr.merged",
+        task=st.id,
+        url=st.pr_url,
+        number=st.pr_number,
+        method=cfg.pr_merge_method,
+        commit=st.landed_commit,
+    )
+    log_event(
+        cfg.state_path,
+        "task.done",
+        task=st.id,
+        pr_url=st.pr_url,
+        pr_number=st.pr_number,
+        commit=st.landed_commit,
+    )
+    if wt.exists():
+        remove_worktree(cfg.root, wt)
+    return True, ""
+
+
+def _complete_local_merge(
+    cfg: HarnessConfig,
+    task: Task | None,
+    st: TaskState,
+    wt: Path,
+    branch: str,
+    *,
+    files: list[str] | None = None,
+    check_results: list[CheckResult] | None = None,
+    review_history: list[dict] | None = None,
+    attempt: int = 1,
+    note_prefix: str = "Merged",
+) -> tuple[str, str, list[CheckResult]]:
+    """Locked rebase -> post-rebase checks if moved -> fast-forward. Returns ('done'|'recheck_fail'|'error', msg, checks)."""
+    final_checks = list(check_results or [])
+    task_checks = task.checks if task is not None else []
+    try:
+        with merge_lock(cfg.state_path / "merge.lock"):
+            if not is_clean(cfg.root, ignore_untracked=True):
+                return "error", f"Primary repo {cfg.root} has uncommitted tracked changes; commit or stash first.", final_checks
+            rebased_ok, moved, rebased_info = rebase_onto(wt, cfg.focus_branch)
+            if not rebased_ok:
+                return "error", rebased_info, final_checks
+            if moved:
+                post_ok, post_results = run_project_checks(
+                    cfg, wt, task_checks, artifacts_dir=cfg.artifacts_path / st.id
+                )
+                log_event(
+                    cfg.state_path,
+                    "checks.post_rebase",
+                    task=st.id,
+                    attempt=attempt,
+                    sha=rebased_info,
+                    ok=post_ok,
+                    steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in post_results],
+                )
+                if not post_ok:
+                    failed_names, detail = _format_check_failures(post_results)
+                    msg = (
+                        f"Post-rebase check(s) `{failed_names}` failed on {rebased_info[:8]} "
+                        f"(after rebasing onto `{cfg.focus_branch}`):\n{detail}"
+                    )
+                    return "recheck_fail", msg, post_results
+                final_checks = post_results
+            merged = fast_forward(cfg.root, wt, branch, cfg.focus_branch)
+    except GitError as exc:
+        return "error", str(exc), final_checks
+
+    if not merged.ok:
+        return "error", merged.error, final_checks
+
+    st.status = "done"
+    st.landed_commit = merged.commit
+    st.gate_reason = ""
+    st.protected_paths = []
+    st.visual_gate_paths = []
+    st.note = f"{note_prefix} {merged.commit[:8]} onto {cfg.focus_branch}"
+    save_state(cfg.state_path, st)
+    if task is not None:
+        _write_pr_summary(cfg, task, st, files or [], final_checks, review_history or [], protected_hits=[])
+    log_event(cfg.state_path, "task.done", task=st.id, commit=merged.commit)
+    remove_worktree(cfg.root, wt)
+    return "done", "", final_checks
+
+
+def _gate_and_merge(
+    cfg: HarnessConfig,
+    task: Task,
+    st: TaskState,
+    wt: Path,
+    branch: str,
+    files: list[str],
+    check_results: list[CheckResult],
+    review_history: list[dict],
+    *,
+    approved_protected: bool = False,
+    attempt: int = 1,
+) -> tuple[str, TaskState, str]:
+    """Apply 3-tier human gate and merge via PR or local fast-forward. Returns ('done'|'paused'|'retry_build', st, feedback)."""
+    gate_reason, protected_hits, visual_hits, gate_note = _evaluate_human_gate(
+        cfg,
+        task,
+        files,
+        approved_protected=approved_protected,
+        pr_url=st.pr_url if cfg.pr_enabled else "",
+    )
+    pr_title = f"{task.id}: {task.title}"
+
+    if cfg.pr_enabled:
+        if gate_reason:
+            st.protected_paths = protected_hits if gate_reason == "protected" else []
+            st.visual_gate_paths = visual_hits if gate_reason == "visual" else []
+            pause_reason, pause_note = gate_reason, gate_note
+        elif not cfg.pr_auto_merge:
+            pause_reason = "manual"
+            pause_note = (
+                f"PR ready for human merge ({st.pr_url}). "
+                f"Approve on Mission Control or `harness task approve {task.id}`."
+            )
+        else:
+            pause_reason, pause_note = "", ""
+
+        if pause_note:
+            st.status = "needs-human"
+            st.gate_reason = pause_reason
+            st.note = pause_note
+        summary_path = _write_pr_summary(
+            cfg, task, st, files, check_results, review_history, protected_hits=protected_hits
+        )
+        upd = update_pr(cfg, st.pr_url, pr_title, summary_path)
+        if not upd.ok:
+            return "paused", _pause_for_human(cfg, st, f"PR update failed: {upd.error[:300]}"), ""
+        log_event(cfg.state_path, "pr.updated", task=task.id, url=st.pr_url, number=st.pr_number, stage="post-review")
+        if cfg.pr_draft:
+            rdy = mark_pr_ready(cfg, st.pr_url)
+            if not rdy.ok:
+                return "paused", _pause_for_human(cfg, st, f"PR ready failed: {rdy.error[:300]}"), ""
+            log_event(cfg.state_path, "pr.ready", task=task.id, url=st.pr_url, number=st.pr_number)
+
+        if pause_note:
+            return "paused", _pause_for_human(cfg, st, pause_note, reason=pause_reason), ""
+
+        ok_rebase, post_res, rebase_err = _rebase_and_verify_pr_branch(cfg, task, wt, branch, attempt)
+        if not ok_rebase:
+            return "paused", _pause_for_human(cfg, st, rebase_err), ""
+        ok_mrg, mrg_err = _complete_pr_merge(
+            cfg,
+            task,
+            st,
+            wt,
+            files=files,
+            check_results=post_res or check_results,
+            review_history=review_history,
+        )
+        if not ok_mrg:
+            return "paused", _pause_for_human(cfg, st, f"PR merge failed ({st.pr_url}): {mrg_err[:300]}"), ""
+        return "done", st, ""
+
+    if gate_reason:
+        st.protected_paths = protected_hits if gate_reason == "protected" else []
+        st.visual_gate_paths = visual_hits if gate_reason == "visual" else []
+        st.status = "needs-human"
+        st.gate_reason = gate_reason
+        st.note = gate_note
+        _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
+        return "paused", _pause_for_human(cfg, st, gate_note, reason=gate_reason), ""
+
+    _write_pr_summary(cfg, task, st, files, check_results, review_history, protected_hits=protected_hits)
+    outcome, msg, _final_checks = _complete_local_merge(
+        cfg,
+        task,
+        st,
+        wt,
+        branch,
+        files=files,
+        check_results=check_results,
+        review_history=review_history,
+        attempt=attempt,
+    )
+    if outcome == "done":
+        return "done", st, ""
+    if outcome == "recheck_fail":
+        return "retry_build", st, msg
+    return "paused", _pause_for_human(cfg, st, msg), ""
+
+
+def run_task(
+    cfg: HarnessConfig,
+    task: Task,
+    *,
+    approved_protected: bool = False,
+    force: bool = False,
+) -> TaskState:
+    """Execute one task end-to-end: [ticket review ->] worktree -> build -> checks -> cross-model review -> merge."""
+    with task_lock(cfg.state_path, task.id):
+        st = load_state(cfg.state_path, task.id)
+        if st.status == "done" and not force:
+            raise ValueError(f"Task {task.id} is already done (pass --force to re-run).")
+
+        if cfg.require_ticket_review and not force and not ticket_review_current(task, st):
+            passed, findings, _ = review_and_revise_ticket(cfg, task)
+            st = load_state(cfg.state_path, task.id)
+            if not passed:
+                summary = "; ".join(findings[:3]) or "revise ticket before running"
+                return _pause_for_human(cfg, st, f"Ticket review failed: {summary[:300]}", reason="escalation")
+            if task.path and task.path.is_file():
+                task = parse_task_file(task.path)
+
+        build_tier = _pick_tier(cfg, "build")
+        review_tier = cfg.tiers.get("review")
+        if review_tier and cfg.review_require_different:
+            if (review_tier.runner, review_tier.model) == (build_tier.runner, build_tier.model):
+                raise ValueError("review tier must use a different runner or model than build tier")
+
+        if cfg.pr_enabled:
+            sync_focus_branch(cfg.root, cfg.pr_remote, cfg.focus_branch)
+        wt, branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
+        st.branch = branch
+        st.status = "running"
+        st.gate_reason = ""
+        st.protected_paths = []
+        st.visual_gate_paths = []
+        st.note = ""
+        save_state(cfg.state_path, st)
+        log_event(cfg.state_path, "task.start", task=task.id, branch=branch)
+
+        feedback = ""
+        prior_findings: list[str] = []
+        review_history: list[dict] = []
+        review_rounds = 0
+        build_failures = 0
+
+        for attempt in range(1, cfg.build_max_attempts + cfg.review_max_rounds + 1):
+            st.attempts = attempt
+            st.executed_by = f"{build_tier.runner}:{build_tier.model}"
+            save_state(cfg.state_path, st)
+
+            res = run_agent(
+                cfg.runners[build_tier.runner],
+                build_tier.model,
+                _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback),
+                wt,
+                readonly=False,
+                extra_env=cfg.loop_env,
+            )
+            _record_cost(st, res)
+            log_event(
+                cfg.state_path,
+                "build.end",
+                task=task.id,
+                attempt=attempt,
+                ok=res.ok,
+                duration_s=res.duration_s,
+                runner=res.runner,
+                model=res.model,
+                cost_usd=res.cost_usd,
+            )
+            if not res.ok:
+                build_failures += 1
+                feedback = f"Build agent exited {res.exit_code}:\n{(res.stderr or res.stdout)[-2000:]}"
+                if build_failures >= cfg.build_max_attempts:
+                    return _pause_for_human(cfg, st, f"Build failed {build_failures} times: {feedback[:300]}")
+                continue
+
+            if not is_clean(wt):
+                build_failures += 1
+                feedback = "Worktree has uncommitted files. Please commit your changes on this branch."
+                if build_failures >= cfg.build_max_attempts:
+                    return _pause_for_human(cfg, st, f"Worktree still dirty after {build_failures} attempts.")
+                continue
+
+            files = changed_files(wt, cfg.focus_branch)
+            if not files:
+                return _pause_for_human(cfg, st, "Builder exited cleanly but made no commits.")
+
+            checks_ok, check_results = run_project_checks(
+                cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
+            )
+            log_event(
+                cfg.state_path,
+                "checks.end",
+                task=task.id,
+                attempt=attempt,
+                ok=checks_ok,
+                steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results],
+            )
+            if not checks_ok:
+                build_failures += 1
+                failed_names, detail = _format_check_failures(check_results)
+                feedback = detail
+                if build_failures >= cfg.build_max_attempts:
+                    return _pause_for_human(cfg, st, f"Checks still red (`{failed_names}`): {detail[:300]}")
+                continue
+
+            if cfg.pr_enabled:
+                pr_err = _sync_draft_pr(cfg, task, st, wt, branch, files, check_results, review_history, attempt)
+                if pr_err:
+                    return _pause_for_human(cfg, st, pr_err)
+
+            if review_tier:
+                next_round = review_rounds + 1
+                outcome, findings, raw_out = _run_code_review(
+                    cfg, task, st, wt, review_tier, next_round, check_results, prior_findings=prior_findings
+                )
+                if outcome == "infra":
+                    return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
+                review_rounds = next_round
+                passed = outcome == "pass"
+                review_history.append({"round": review_rounds, "passed": passed, "findings": findings})
+                if not passed:
+                    if review_rounds >= cfg.review_max_rounds:
+                        summary = "; ".join(findings[:2]) or "review did not pass"
+                        note = f"Review failed {review_rounds} rounds (human review required): {summary[:260]}"
+                        st.status = "needs-human"
+                        st.note = note
+                        _write_pr_summary(cfg, task, st, files, check_results, review_history)
+                        return _pause_for_human(cfg, st, note)
+                    prior_findings = findings
+                    feedback = f"Review round {review_rounds} findings:\n{raw_out[-3000:]}"
+                    st.status = "running"
+                    save_state(cfg.state_path, st)
+                    continue
+
+            status, st, retry_fb = _gate_and_merge(
+                cfg,
+                task,
+                st,
+                wt,
+                branch,
+                files,
+                check_results,
+                review_history,
+                approved_protected=approved_protected,
+                attempt=attempt,
+            )
+            if status in ("done", "paused"):
+                return st
+            build_failures += 1
+            feedback = retry_fb
+            if build_failures >= cfg.build_max_attempts:
+                return _pause_for_human(cfg, st, retry_fb[:300])
+            st.status = "running"
+            save_state(cfg.state_path, st)
+
+        return _pause_for_human(cfg, st, "Exceeded maximum build/review iterations.")
+
+
+def land_task(
+    cfg: HarnessConfig,
+    task: Task,
+    *,
+    approved_protected: bool = False,
+) -> TaskState:
+    """Run checks -> independent review -> 3-tier gate -> auto-merge (PR or local) on an existing worktree."""
+    with task_lock(cfg.state_path, task.id):
+        st = load_state(cfg.state_path, task.id)
+        wt = cfg.resolved_worktree_dir / task.id
+        if not wt.exists():
+            return _pause_for_human(cfg, st, f"No worktree found at {wt}", reason="escalation")
+        branch = st.branch or current_branch(wt)
+        st.branch = branch
+        if not is_clean(wt):
+            return _pause_for_human(cfg, st, "Worktree has uncommitted changes; commit before landing.", reason="escalation")
+
+        files = changed_files(wt, cfg.focus_branch)
+        if not files:
+            return _pause_for_human(cfg, st, "Worktree has no commits ahead of focus branch.", reason="escalation")
+
+        st.status = "running"
+        st.gate_reason = ""
+        st.protected_paths = []
+        st.visual_gate_paths = []
+        st.note = ""
+        save_state(cfg.state_path, st)
+        log_event(cfg.state_path, "task.land.start", task=task.id, branch=branch)
+
+        checks_ok, check_results = run_project_checks(
+            cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
+        )
+        log_event(
+            cfg.state_path,
+            "checks.end",
+            task=task.id,
+            attempt=st.attempts or 1,
+            ok=checks_ok,
+            steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results],
+        )
+        if not checks_ok:
+            failed_names, detail = _format_check_failures(check_results)
+            return _pause_for_human(cfg, st, f"Checks red (`{failed_names}`): {detail[:300]}", reason="escalation")
+
+        review_history: list[dict] = []
+        if cfg.pr_enabled:
+            pr_err = _sync_draft_pr(cfg, task, st, wt, branch, files, check_results, review_history, st.attempts or 1)
+            if pr_err:
+                return _pause_for_human(cfg, st, pr_err)
+
+        review_tier = cfg.tiers.get("review")
+        if review_tier:
+            next_round = st.review_rounds + 1
+            outcome, findings, _raw = _run_code_review(cfg, task, st, wt, review_tier, next_round, check_results)
+            if outcome == "infra":
+                return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
+            passed = outcome == "pass"
+            review_history.append({"round": next_round, "passed": passed, "findings": findings})
+            if not passed:
+                summary = "; ".join(findings[:2]) or "review did not pass"
+                note = f"Review requested fixes: {summary[:260]}"
+                st.status = "needs-human"
+                st.gate_reason = "escalation"
+                st.note = note
+                _write_pr_summary(cfg, task, st, files, check_results, review_history)
+                return _pause_for_human(cfg, st, note, reason="escalation")
+
+        status, st, retry_fb = _gate_and_merge(
+            cfg,
+            task,
+            st,
+            wt,
+            branch,
+            files,
+            check_results,
+            review_history,
+            approved_protected=approved_protected,
+            attempt=st.attempts or 1,
+        )
+        if status == "retry_build":
+            return _pause_for_human(cfg, st, retry_fb[:300])
+        return st
+
+
+def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[bool, TaskState, str]:
+    """Approve a paused task and merge via PR or locked rebase/re-check/fast-forward."""
+    st = load_state(cfg.state_path, tid)
+    if st.status != "needs-human" and not force:
+        return False, st, f"Task {tid} is `{st.status}`, not `needs-human` (pass --force to override)."
+    if st.gate_reason in ("escalation", "infra") and not force:
+        return (
+            False,
+            st,
+            f"Task {tid} paused for `{st.gate_reason}` (checks/review/infra failure). "
+            "Use Request Changes or re-run, or pass --force to override.",
+        )
+
+    task = next((t for t in list_tasks(cfg.tasks_path) if t.id == tid), None)
+    wt = cfg.resolved_worktree_dir / tid
+    files = changed_files(wt, cfg.focus_branch) if wt.exists() else []
+    if force:
+        log_event(cfg.state_path, "task.approve_forced", task=tid, gate_reason=st.gate_reason, status=st.status)
+
+    if cfg.pr_enabled and st.pr_url:
+        ok, err = _complete_pr_merge(cfg, task, st, wt, files=files, note_prefix="Approved & merged")
+        if not ok:
+            return False, st, err
+        return True, st, ""
+
+    if not st.branch or not wt.exists():
+        return False, st, "No active worktree to approve/merge."
+
+    outcome, msg, _checks = _complete_local_merge(
+        cfg,
+        task,
+        st,
+        wt,
+        st.branch,
+        files=files,
+        note_prefix="Approved & merged",
+    )
+    if outcome != "done":
+        return False, st, msg
+    return True, st, ""
+
+
+def request_changes(cfg: HarnessConfig, tid: str, feedback: str, *, rerun: bool = False) -> TaskState:
+    """Record human feedback and move task back to ready."""
+    st = load_state(cfg.state_path, tid)
+    st.human_feedback.append(feedback)
+    st.status = "ready"
+    st.gate_reason = ""
+    st.protected_paths = []
+    st.visual_gate_paths = []
+    st.note = f"Changes requested: {feedback[:180]}"
+    save_state(cfg.state_path, st)
+    log_event(cfg.state_path, "task.changes_requested", task=tid, feedback=feedback[:300], rerun=rerun)
+    return st
+
+
 def deps_met(cfg: HarnessConfig, task: Task) -> bool:
     for dep in task.depends_on:
         if load_state(cfg.state_path, dep).status != "done":
@@ -1001,11 +963,32 @@ def deps_met(cfg: HarnessConfig, task: Task) -> bool:
     return True
 
 
+def _recover_crashed_tasks(cfg: HarnessConfig) -> None:
+    """Move tasks stuck in running/review with a dead lock PID to needs-human so they don't wedge."""
+    for task in list_tasks(cfg.tasks_path):
+        st = load_state(cfg.state_path, task.id)
+        if st.status not in ("running", "review"):
+            continue
+        lp = task_lock_path(cfg.state_path, task.id)
+        if is_lock_stale(lp):
+            try:
+                lp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            _pause_for_human(
+                cfg,
+                st,
+                f"Recovered from crashed `{st.status}` run (worker process no longer alive).",
+                reason="infra",
+            )
+
+
 def tick_once(cfg: HarnessConfig) -> list[TaskState]:
-    """Advance draft tickets (when auto-revise is on) and up to `concurrency` ready tasks."""
+    """Recover crashed tasks, advance draft tickets (when auto-revise is on), and run ready tasks."""
     if is_paused(cfg.state_path):
         log_event(cfg.state_path, "tick.paused")
         return []
+    _recover_crashed_tasks(cfg)
     if cfg.require_ticket_review and cfg.auto_revise_ticket:
         reviewed = 0
         for task in list_tasks(cfg.tasks_path):
