@@ -303,13 +303,20 @@ def review_and_revise_ticket(
                     scope_err = f"Ticket reviser modified files outside {rel_ticket}: {', '.join(disallowed)}"
 
         parse_err = ""
+        updated = current
         if rev_res.ok and not scope_err:
             try:
-                current = parse_task_file(current.path)
+                updated = parse_task_file(current.path)
             except ValueError as exc:
                 parse_err = str(exc)
 
-        err_msg = scope_err or parse_err
+        unchanged_err = ""
+        if rev_res.ok and not scope_err and not parse_err and task_digest(updated) == task_digest(current):
+            unchanged_err = f"Ticket reviser made no changes to {rel_ticket}."
+        else:
+            current = updated
+
+        err_msg = scope_err or parse_err or unchanged_err
         ev_extra = {"error": err_msg} if err_msg else {}
         log_event(
             cfg.state_path,
@@ -331,6 +338,9 @@ def review_and_revise_ticket(
             break
         if parse_err:
             findings = [f"[template] Ticket reviser produced invalid frontmatter: {parse_err}"]
+            break
+        if unchanged_err:
+            findings = [f"[other] {unchanged_err}", *findings][:5]
             break
 
         passed, findings, out = review_ticket(cfg, current)

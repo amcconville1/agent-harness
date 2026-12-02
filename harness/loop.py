@@ -275,6 +275,18 @@ def _evaluate_human_gate(
     return "", protected_hits, visual_hits, ""
 
 
+def _save_checks_log(cfg: HarnessConfig, tid: str, attempt: int, results: list[CheckResult]) -> Path:
+    """Persist check outputs under `<state_dir>/runs/<tid>/checks-<attempt>.log`."""
+    p = cfg.state_path / "runs" / tid / f"checks-{attempt:02d}.log"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    parts = [
+        f"=== {c.name}: {'PASS' if c.ok else 'FAIL'} ({c.duration_s}s) ===\n{c.output}\n"
+        for c in results
+    ]
+    p.write_text("\n".join(parts), encoding="utf-8", newline="\n")
+    return p
+
+
 def _pause_for_human(
     cfg: HarnessConfig,
     st: TaskState,
@@ -775,9 +787,13 @@ def run_task(
 
             if not is_clean(wt):
                 build_failures += 1
-                feedback = "Worktree has uncommitted files. Please commit your changes on this branch."
+                dirty = git(wt, "status", "--short", check=False)
+                feedback = (
+                    "Worktree has uncommitted/untracked files. Please commit or remove them:\n"
+                    f"{dirty[:1000]}"
+                )
                 if build_failures >= cfg.build_max_attempts:
-                    return _pause_for_human(cfg, st, f"Worktree still dirty after {build_failures} attempts.")
+                    return _pause_for_human(cfg, st, f"Worktree still dirty after {build_failures} attempts: {dirty[:200]}")
                 continue
 
             files = changed_files(wt, cfg.focus_branch)
@@ -797,10 +813,14 @@ def run_task(
             )
             if not checks_ok:
                 build_failures += 1
+                log_path = _save_checks_log(cfg, task.id, attempt, check_results)
                 failed_names, detail = _format_check_failures(check_results)
                 feedback = detail
                 if build_failures >= cfg.build_max_attempts:
-                    return _pause_for_human(cfg, st, f"Checks still red (`{failed_names}`): {detail[:300]}")
+                    tail = _trim_output(detail, 300)
+                    return _pause_for_human(
+                        cfg, st, f"Checks still red (`{failed_names}`, see {log_path.name}): {tail}"
+                    )
                 continue
 
             if cfg.pr_enabled:
@@ -897,8 +917,12 @@ def land_task(
             steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results],
         )
         if not checks_ok:
+            log_path = _save_checks_log(cfg, task.id, st.attempts or 1, check_results)
             failed_names, detail = _format_check_failures(check_results)
-            return _pause_for_human(cfg, st, f"Checks red (`{failed_names}`): {detail[:300]}", reason="escalation")
+            tail = _trim_output(detail, 300)
+            return _pause_for_human(
+                cfg, st, f"Checks red (`{failed_names}`, see {log_path.name}): {tail}", reason="escalation"
+            )
 
         review_history: list[dict] = []
         if cfg.pr_enabled:

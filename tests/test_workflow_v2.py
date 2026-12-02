@@ -118,6 +118,8 @@ if mode == "fix":
     if "REVISED-OK" not in text:
         text = text.replace("## Out of scope", "## Out of scope\\n- REVISED-OK: narrow change to app.py only")
     ticket_path.write_text(text, encoding="utf-8", newline="\\n")
+elif mode == "append":
+    ticket_path.write_text(text + "\\n- revised\\n", encoding="utf-8", newline="\\n")
 elif mode == "noop":
     pass
 print("revised ticket")
@@ -312,7 +314,7 @@ def test_review_and_revise_ticket_passes_after_revision_and_caps_at_max_rounds(
     # Case 2: Always REVISE -> caps after ticket_max_rounds (2) and keeps findings on state
     t2 = create_task(cfg.tasks_path, "Stubborn ticket", body=_TWO_PART_GOOD_BODY)
     monkeypatch.setenv("MOCK_REVIEW_MODE", "always_revise")
-    monkeypatch.setenv("MOCK_REVISE_MODE", "noop")
+    monkeypatch.setenv("MOCK_REVISE_MODE", "append")
 
     passed, findings, _ = review_and_revise_ticket(cfg, t2, auto_revise=True)
     assert passed is False
@@ -325,6 +327,18 @@ def test_review_and_revise_ticket_passes_after_revision_and_caps_at_max_rounds(
         for line in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert sum(1 for e in events if e.get("kind") == "ticket_review.revise" and e.get("task") == t2.id) == 2
+
+    # Case 3: No-op reviser stops early after 1 round instead of wasting a duplicate review
+    t3 = create_task(cfg.tasks_path, "Blocked reviser ticket", body=_TWO_PART_GOOD_BODY)
+    monkeypatch.setenv("MOCK_REVISE_MODE", "noop")
+    passed3, findings3, _ = review_and_revise_ticket(cfg, t3, auto_revise=True)
+    assert passed3 is False
+    assert any("made no changes" in f for f in findings3)
+    events3 = [
+        json.loads(line)
+        for line in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert sum(1 for e in events3 if e.get("kind") == "ticket_review.revise" and e.get("task") == t3.id) == 1
 
 
 def test_cli_task_new_review_and_ready_with_auto_revise(
