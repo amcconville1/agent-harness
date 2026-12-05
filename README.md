@@ -24,10 +24,11 @@ pip install -e ".[dev]"
 pytest -q
 
 # Inside any target git repository (see skills/repo-setup/SKILL.md for full onboarding):
-harness init                                # creates harness.toml (add .harness/ to .gitignore)
-harness doctor                              # verify git, installed runners, and eval protection
-# Edit [tiers.*] in harness.toml to match installed CLIs, then:
-harness task new "Add retry backoff" --review
+harness init                                # creates harness.toml and flags setup gaps
+harness doctor                              # verify git, .gitignore, docs, runners, tiers, and evals
+# Update harness.toml, add .harness/ to .gitignore, and commit setup, then:
+harness task new "Add retry backoff"
+# Edit tasks/T-001.md (replace template placeholders), then:
 harness task ready T-001
 harness run T-001                           # worktree -> build -> checks -> review -> gate -> merge
 harness tick                                # advance ready tasks up to concurrency limit
