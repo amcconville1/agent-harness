@@ -546,6 +546,82 @@ def test_parse_claude_json_envelope_unwraps_result_and_cost() -> None:
     assert _review_passed(text) is True
 
 
+# Recorded `claude -p --model haiku --output-format json` stdout (session_id/uuid/paths trimmed).
+_CLAUDE_REAL_RAW = (
+    '{"type":"result","subtype":"success","is_error":false,"duration_ms":1115,'
+    '"duration_api_ms":936,"num_turns":1,"result":"OK","total_cost_usd":0.00333313,'
+    '"usage":{"input_tokens":2,"cache_creation_input_tokens":15814,'
+    '"cache_read_input_tokens":16813,"output_tokens":4}}'
+)
+
+
+def test_parse_runner_usage_reads_real_claude_envelope() -> None:
+    from harness.runners import parse_runner_output, parse_runner_usage
+
+    assert parse_runner_usage("claude", _CLAUDE_REAL_RAW) == {
+        "input": 2,
+        "cache_write": 15814,
+        "cache_read": 16813,
+        "output": 4,
+        "total": 32633,
+        "turns": 1,
+    }
+    text, cost = parse_runner_output("claude", _CLAUDE_REAL_RAW)
+    assert text == "OK"
+    assert cost == pytest.approx(0.00333313)
+
+
+def test_parse_runner_usage_edge_cases() -> None:
+    from harness.runners import parse_runner_usage
+
+    for kind in ("codex", "gemini", "shell"):
+        assert parse_runner_usage(kind, _CLAUDE_REAL_RAW) is None
+    for raw in ("", "   \n", "not json", "[1, 2]", '"x"', "{}", '{"num_turns": 2}', '{"usage": [1]}'):
+        assert parse_runner_usage("claude", raw) is None, raw
+    raw = json.dumps(
+        {
+            "num_turns": True,
+            "usage": {"input_tokens": "5", "cache_creation_input_tokens": None,
+                      "cache_read_input_tokens": False, "output_tokens": 7, "x": 1.5},
+        }
+    )
+    assert parse_runner_usage("claude", raw) == {
+        "input": 0, "cache_write": 0, "cache_read": 0, "output": 7, "total": 7, "turns": 0,
+    }
+    assert parse_runner_usage("claude", '{"usage": {}, "num_turns": 3.0}') == {
+        "input": 0, "cache_write": 0, "cache_read": 0, "output": 0, "total": 0, "turns": 0,
+    }
+
+
+def test_run_agent_populates_usage_only_on_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import harness.runners as runners
+
+    spec = RunnerSpec("claude", "claude", "claude")
+    monkeypatch.setattr(runners, "resolve_command", lambda c: c)
+    monkeypatch.setattr(runners, "run_process_tree", lambda *a, **k: (0, _CLAUDE_REAL_RAW, "", False))
+    res = runners.run_agent(spec, "haiku", "hi", tmp_path)
+    assert res.ok and res.stdout == "OK"
+    assert res.usage is not None and res.usage["total"] == 32633 and res.usage["turns"] == 1
+
+    monkeypatch.setattr(runners, "run_process_tree", lambda *a, **k: (124, _CLAUDE_REAL_RAW, "", True))
+    res = runners.run_agent(spec, "haiku", "hi", tmp_path)
+    assert res.timed_out and res.usage is None
+
+    def boom(*a: object, **k: object) -> tuple[int, str, str, bool]:
+        raise OSError("nope")
+
+    monkeypatch.setattr(runners, "run_process_tree", boom)
+    res = runners.run_agent(spec, "haiku", "hi", tmp_path)
+    assert res.exit_code == 127 and res.usage is None
+
+    shell = RunnerSpec("shell", "shell", sys.executable)
+    monkeypatch.setattr(runners, "run_process_tree", lambda *a, **k: (0, _CLAUDE_REAL_RAW, "", False))
+    res = runners.run_agent(shell, "m", "hi", tmp_path)
+    assert res.ok and res.usage is None
+
+
 def test_validate_task_template_catches_boilerplate(tmp_path: Path) -> None:
     from harness.tasks import validate_task_template
 

@@ -26,6 +26,7 @@ class RunResult:
     model: str
     cost_usd: float | None = None
     timed_out: bool = False
+    usage: dict[str, int] | None = None
 
 
 def resolve_command(command: str) -> str:
@@ -88,6 +89,30 @@ def parse_runner_output(kind: str, stdout: str) -> tuple[str, float | None]:
     result = data.get("result")
     text = result if isinstance(result, str) else stdout
     return text, cost
+
+
+def _as_int(v: object) -> int:
+    return v if type(v) is int else 0
+
+
+def parse_runner_usage(kind: str, stdout: str) -> dict[str, int] | None:
+    """Extract token counts and turns from a claude --output-format json envelope."""
+    if kind != "claude" or not stdout.strip():
+        return None
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("usage"), dict):
+        return None
+    u = data["usage"]
+    counts = {
+        "input": _as_int(u.get("input_tokens")),
+        "cache_write": _as_int(u.get("cache_creation_input_tokens")),
+        "cache_read": _as_int(u.get("cache_read_input_tokens")),
+        "output": _as_int(u.get("output_tokens")),
+    }
+    return {**counts, "total": sum(counts.values()), "turns": _as_int(data.get("num_turns"))}
 
 
 def kill_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -214,6 +239,7 @@ def run_agent(
                 runner=spec.name,
                 model=model,
                 cost_usd=cost,
+                usage=parse_runner_usage(spec.kind, raw_out),
             )
         except OSError as exc:
             dur = round(time.monotonic() - t0, 2)
