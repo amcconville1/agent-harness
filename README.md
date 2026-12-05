@@ -23,14 +23,15 @@ Zero runtime dependencies (Python 3.11+ stdlib only). Works with **Gemini**, **C
 pip install -e ".[dev]"
 pytest -q
 
-# Inside any target git repository:
-harness init                                # creates harness.toml
-harness doctor                              # checks git, runners, and eval script protection
+# Inside any target git repository (see skills/repo-setup/SKILL.md for full onboarding):
+harness init                                # creates harness.toml (add .harness/ to .gitignore)
+harness doctor                              # verify git, installed runners, and eval protection
+# Edit [tiers.*] in harness.toml to match installed CLIs, then:
 harness task new "Add retry backoff" --review
 harness task ready T-001
 harness run T-001                           # worktree -> build -> checks -> review -> gate -> merge
 harness tick                                # advance ready tasks up to concurrency limit
-harness board                               # Mission Control at http://127.0.0.1:8765/
+harness board                               # Mission Control at http://127.0.0.1:8765/ (port in harness.toml)
 ```
 
 ## The loop, step by step
@@ -45,7 +46,7 @@ harness board                               # Mission Control at http://127.0.0.
 ## Evals & self-improvement memory *(optional, off by default)*
 
 - **Deterministic evals (`[[evals]]` + `[eval]`):** Run repo-defined metric scripts (reading `HARNESS_EVAL_OUT`) standalone via `harness eval --suite <name> [--baseline]`, post-merge on a single task via `harness eval --suite <name> --task T-001`, or inline at Stage 6 (`inline = true`). Regressions and broken evals pause the merge for human review; baselines advance only on `improved` or human-approved `regressed`. See [`skills/eval-design/SKILL.md`](skills/eval-design/SKILL.md).
-- **Self-improvement memory (`[ledger]`):** Appends merged task outcomes, eval deltas, and process metrics to `ledger.jsonl` (model-agnostic, survives model swaps). Run `harness ledger reflect` asynchronously to classify flagged regressions/retries under recurring `problem_key`s, quarantine noisy runs with `harness ledger invalidate`, or promote proposals into `draft` tickets with `harness ledger promote`.
+- **Self-improvement memory (`[ledger]` + `[self_improve]`):** Appends merged task outcomes, eval deltas, and process metrics to `ledger.jsonl` (model-agnostic, survives model swaps). Include `## Eval Plan` (`- Hypothesis: ...`) in tickets to record `predicted_outcome`. Run `harness ledger reflect` asynchronously to classify flagged regressions/retries under recurring `problem_key`s, quarantine noisy runs with `harness ledger invalidate`, or promote proposals into `draft` tickets with `harness ledger promote`.
 - **Cross-repo rollup:** Set `HARNESS_SHARED_LEDGER=/path/to/shared.jsonl` to aggregate structured-only metrics (zero private prose or repo names) across repos via `harness ledger shared-summary`.
 
 ## Mission Control (`harness board`)
@@ -81,7 +82,7 @@ Localhost-only (`127.0.0.1`) web UI with same-origin POST protection:
 - `harness/loop.py` — task runner and `tick` scheduler
 - `harness/board.py` & `harness/static/index.html` — Mission Control server and UI
 - `harness/cli.py` — `harness` CLI
-- `skills/` — [`minimal-code`](skills/minimal-code/SKILL.md) and [`eval-design`](skills/eval-design/SKILL.md)
+- `skills/` — [`repo-setup`](skills/repo-setup/SKILL.md), [`minimal-code`](skills/minimal-code/SKILL.md), and [`eval-design`](skills/eval-design/SKILL.md)
 - `docs/` — [`templates/ticket.md`](docs/templates/ticket.md), [`templates/pr.md`](docs/templates/pr.md), [`review-rubrics.md`](docs/review-rubrics.md), [`visual-guide.html`](docs/visual-guide.html)
 
 ## License
