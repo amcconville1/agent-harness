@@ -10,7 +10,7 @@ Rules for any agent or person editing this repo. Read `README.md` first.
   1. Does this feature truly need to exist?
   2. Does git, Python stdlib, or an existing module already solve it?
   3. Can we delete or simplify existing code instead?
-  Keep modules under ~250 lines and the full package under ~2,000 lines. Zero external runtime dependencies.
+  A change that takes a file past 300 lines or a function past 50, or adds to one already past it, says why in the PR description or splits it. Zero external runtime dependencies.
 - **No security theater.** Git branches, deterministic project checks, and `[protected]` human approval gates are the boundary. Do not add tripwires, hash-audits of home directories, or self-policing meta-agents.
-- **Tests first.** Every behaviour change gets a fast test in `tests/` using a temp git repo and the `shell` mock runner (`pytest -q` must stay under 5 seconds).
+- **Tests first.** Every behaviour change gets a fast test in `tests/` using pure-function unit tests where possible and temp git repos with the `shell` mock runner for end-to-end paths (new test files should run in a few seconds via `pytest tests/<file>.py -q`).
 - **Commits:** module prefix (`feat(loop): ...`, `fix(board): ...`), under 72 chars, one author (no AI attribution lines).
