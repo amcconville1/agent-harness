@@ -43,19 +43,25 @@ def resolve_command(command: str) -> str:
     return found
 
 
+def _has_flag(args: list[str], *flags: str) -> bool:
+    """True if any flag appears exactly or as `--flag=<val>`."""
+    return any(a in flags or a.split("=", 1)[0] in flags for a in args)
+
+
 def build_argv(spec: RunnerSpec, model: str, readonly: bool, prompt_file: Path) -> tuple[list[str], bool]:
     """Return (argv, pass_prompt_on_stdin). Keeps vendor CLI details isolated here."""
     extra = list(spec.args)
     cmd = spec.command if spec.kind == "shell" else resolve_command(spec.command)
     if spec.kind == "gemini":
         argv = [cmd, "-m", model, "-p", "", *extra]
-        if not readonly and "--yolo" not in extra and "-y" not in extra:
+        if not readonly and not _has_flag(extra, "--yolo", "-y", "--approval-mode"):
             argv.append("--yolo")
         return argv, True
     if spec.kind == "claude":
         argv = [cmd, "-p", "--model", model, "--output-format", "json", *extra]
-        if not readonly and "--permission-mode" not in extra and "--dangerously-skip-permissions" not in extra:
-            argv.extend(["--permission-mode", "bypassPermissions"])
+        # Write steps use Claude's auto classifier; read-only steps rely on `-p` default write denial.
+        if not readonly and not _has_flag(extra, "--permission-mode", "--dangerously-skip-permissions"):
+            argv.extend(["--permission-mode", "auto"])
         return argv, True
     if spec.kind == "codex":
         sandbox = "read-only" if readonly else "workspace-write"

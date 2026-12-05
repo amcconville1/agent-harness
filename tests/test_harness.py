@@ -153,13 +153,32 @@ def test_build_argv_supports_all_vendors(tmp_path: Path, monkeypatch: pytest.Mon
     pf = tmp_path / "p.md"
     for kind, cmd, model, expected in [
         ("gemini", "gemini", "gemini-2.5-pro", ["gemini", "-m", "gemini-2.5-pro", "-p", "", "--yolo"]),
-        ("claude", "claude", "sonnet", ["claude", "-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "bypassPermissions"]),
+        ("claude", "claude", "sonnet", ["claude", "-p", "--model", "sonnet", "--output-format", "json", "--permission-mode", "auto"]),
         ("codex", "codex", "o3", ["codex", "exec", "--model", "o3", "--sandbox", "workspace-write", "-"]),
         ("cursor", "agent", "gpt-5", ["agent", "-p", "--model", "gpt-5"]),
     ]:
         argv, stdin = build_argv(RunnerSpec(kind, kind, cmd), model, False, pf)
         assert argv == expected
         assert stdin is True
+
+
+def test_build_argv_claude_readonly_and_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("harness.runners.resolve_command", lambda c: c)
+    pf = tmp_path / "p.md"
+    base = ["claude", "-p", "--model", "sonnet", "--output-format", "json"]
+    argv, _ = build_argv(RunnerSpec("claude", "claude", "claude"), "sonnet", True, pf)
+    assert argv == base
+    for args in [("--permission-mode", "bypassPermissions"), ("--permission-mode=dontAsk",), ("--dangerously-skip-permissions",)]:
+        argv, _ = build_argv(RunnerSpec("claude", "claude", "claude", args), "sonnet", False, pf)
+        assert argv == [*base, *args]
+
+
+def test_build_argv_gemini_approval_mode_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("harness.runners.resolve_command", lambda c: c)
+    pf = tmp_path / "p.md"
+    for args in [("--approval-mode", "auto_edit"), ("--approval-mode=plan",)]:
+        argv, _ = build_argv(RunnerSpec("gemini", "gemini", "gemini", args), "m", False, pf)
+        assert argv == ["gemini", "-m", "m", "-p", "", *args]
 
 
 def test_match_protected_globs() -> None:
