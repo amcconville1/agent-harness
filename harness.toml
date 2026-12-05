@@ -12,6 +12,7 @@ docs = ["AGENTS.md", "README.md"]
 paths = [
     "harness.toml",
     "AGENTS.md",
+    "CLAUDE.md",
     "tools/self_eval.py",
     "harness/config.py",
     "harness/loop.py",
