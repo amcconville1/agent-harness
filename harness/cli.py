@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
-from .eval_gate import check_eval_protection, run_eval
+from .eval_gate import check_eval_protection, eval_task_commit, run_eval
 from .git_ops import GitError, current_branch, revert_commit
 from .ledger import (
+    SHARED_LEDGER_ENV,
     append_invalidation,
     fold_ledger,
     promote_proposal,
     read_records,
+    render_shared_summary,
     render_summary,
     set_proposal_status,
 )
@@ -126,6 +129,7 @@ def cmd_task(args: argparse.Namespace) -> int:
             depends_on=args.depends_on or [],
             checks=args.check or [],
             human_gate=args.human_gate or "",
+            eval_suite=args.eval or "",
         )
         st = load_state(cfg.state_path, t.id)
         needs_review = args.review or (args.ready and cfg.require_ticket_review and not args.force)
@@ -282,12 +286,17 @@ def cmd_revert(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
-    res = run_eval(
-        cfg,
-        args.suite,
-        save_as_baseline=bool(args.baseline),
-        label=args.label or "",
-    )
+    if args.task and args.baseline:
+        raise ValueError("--task and --baseline cannot be combined.")
+    if args.task:
+        res = eval_task_commit(cfg, args.task, args.suite, label=args.label or "")
+    else:
+        res = run_eval(
+            cfg,
+            args.suite,
+            save_as_baseline=bool(args.baseline),
+            label=args.label or "",
+        )
     print(f"eval {res.suite}: {res.verdict} ({res.duration_s}s) — {res.summary}")
     if res.metrics:
         pairs = ", ".join(f"{k}={v:g}" for k, v in sorted(res.metrics.items()))
@@ -344,6 +353,13 @@ def cmd_ledger(args: argparse.Namespace) -> int:
         set_proposal_status(lpath, args.id, "dismissed", reason=args.reason or "")
         print(f"{args.id}: dismissed")
         return 0
+    if args.ledger_cmd == "shared-summary":
+        raw = args.path or os.environ.get(SHARED_LEDGER_ENV, "").strip()
+        if not raw:
+            print(f"error: pass --path or set {SHARED_LEDGER_ENV}", file=sys.stderr)
+            return 1
+        print(render_shared_summary(Path(raw)), end="")
+        return 0
     return 1
 
 
@@ -379,6 +395,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptn.add_argument("--depends-on", action="append", default=[])
     ptn.add_argument("--check", action="append", default=[])
     ptn.add_argument("--human-gate", default="")
+    ptn.add_argument("--eval", default="", help="Optional [[evals]] suite name or 'none'")
     ptn.add_argument("--ready", action="store_true")
     ptn.add_argument("--review", action="store_true")
     ptn.add_argument("--force", action="store_true")
@@ -415,6 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pev = sub.add_parser("eval", help="Run a configured [[evals]] suite")
     pev.add_argument("--suite", required=True, help="Name of an [[evals]] entry in harness.toml")
+    pev.add_argument("--task", default="", help="Evaluate a merged task (landed_commit vs parent)")
     pev.add_argument("--baseline", action="store_true", help="Save this run's metrics as the suite baseline")
     pev.add_argument("--label", default="", help="Optional label logged in eval.end (e.g. model-swap)")
     pev.set_defaults(func=cmd_eval)
@@ -443,6 +461,9 @@ def build_parser() -> argparse.ArgumentParser:
     pld.add_argument("id")
     pld.add_argument("--reason", default="")
     pld.set_defaults(func=cmd_ledger)
+    plsh = lsub.add_parser("shared-summary")
+    plsh.add_argument("--path", default="")
+    plsh.set_defaults(func=cmd_ledger)
 
     sub.add_parser("board", help="Start Mission Control web UI").set_defaults(func=cmd_board)
     return p

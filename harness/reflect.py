@@ -8,9 +8,19 @@ import re
 
 from .config import HarnessConfig, TierTarget
 from .git_ops import GitError, repo_snapshot
-from .ledger import append_entry, append_proposal, append_reflection, fold_ledger, problem_index, promote_proposal, read_records
+from .ledger import (
+    append_entry,
+    append_proposal,
+    append_reflection,
+    append_shared_entry,
+    append_shared_reflection,
+    fold_ledger,
+    problem_index,
+    promote_proposal,
+    read_records,
+)
 from .runners import run_agent
-from .tasks import TaskState, load_state, log_event, save_run_log
+from .tasks import TaskState, extract_eval_hypothesis, list_tasks, load_state, log_event, save_run_log
 
 
 def rollup_task_telemetry(events_path: Path, st: TaskState) -> tuple[list[dict], dict]:
@@ -67,6 +77,8 @@ def record_merged_task_ledger(cfg: HarnessConfig, st: TaskState, *, landed_commi
         eval_attempts, process = rollup_task_telemetry(cfg.state_path / "events.jsonl", st)
         eval_commit = eval_attempts[-1]["commit"] if eval_attempts else ""
         merge_ref = landed_commit or st.landed_commit or st.pr_url
+        task_obj = next((t for t in list_tasks(cfg.tasks_path) if t.id == st.id), None)
+        predicted = extract_eval_hypothesis(task_obj.body) if task_obj is not None else ""
         entry = {
             "task_id": st.id,
             "dedup_key": f"{st.id}:{merge_ref}" if merge_ref else st.id,
@@ -75,12 +87,21 @@ def record_merged_task_ledger(cfg: HarnessConfig, st: TaskState, *, landed_commi
             "pr_url": st.pr_url,
             "suite": st.eval_suite,
             "verdict": st.eval_verdict or "none",
+            "predicted_outcome": predicted,
             "metrics": eval_attempts[-1]["metrics"] if eval_attempts else {},
             "attempts": eval_attempts,
             "process": process,
             "needs_reflection": needs_reflection_signal(cfg, st, eval_attempts),
         }
-        return append_entry(cfg.resolved_ledger_path, entry)
+        eid = append_entry(cfg.resolved_ledger_path, entry)
+        if eid is not None:
+            append_shared_entry(
+                cfg.project_name,
+                verdict=entry["verdict"],
+                process=process,
+                needs_reflection=entry["needs_reflection"],
+            )
+        return eid
     except Exception as exc:  # noqa: BLE001 — never fail a completed merge (D7)
         log_event(cfg.state_path, "ledger.error", task=st.id, error=str(exc)[:240])
         return None
@@ -126,7 +147,7 @@ def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]]
         "You are read-only. Do NOT edit files or commit.\n"
         "Pick an existing `problem_key` from the list below if this matches, or declare a new `area/slug` key.\n\n"
         f"## Existing problem_keys\n{key_lines}\n\n"
-        f"## Entry Data\n```json\n{json.dumps({k: entry.get(k) for k in ('task_id', 'suite', 'verdict', 'attempts', 'process')}, indent=2)}\n```\n\n"
+        f"## Entry Data\n```json\n{json.dumps({k: entry.get(k) for k in ('task_id', 'suite', 'verdict', 'predicted_outcome', 'attempts', 'process')}, indent=2)}\n```\n\n"
         "Output a single JSON object with keys: "
         "`problem_key` (string `area/slug`), `title` (short 1-line problem summary), "
         "`rationale` (why the issue occurred or was fixed), `observed` (concise outcome summary), "
@@ -193,6 +214,7 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
                 "model": f"{tier.runner}:{tier.model}",
             },
         )
+        append_shared_reflection(cfg.project_name, problem_key=pkey, model=f"{tier.runner}:{tier.model}")
         prop = parsed.get("proposal")
         task_id = str(entry.get("task_id", ""))
         parent_depth = load_state(cfg.state_path, task_id).eval_depth if task_id else 0

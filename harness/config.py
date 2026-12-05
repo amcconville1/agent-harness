@@ -90,6 +90,7 @@ class HarnessConfig:
     pr_merge_method: str = "squash"
     pr_delete_branch: bool = True
     eval_enabled: bool = False
+    eval_require_eval_plan: bool = False
     eval_soft_gate_on_regression: bool = True
     ledger_enabled: bool = False
     ledger_path: str = ""
@@ -299,6 +300,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         pr_merge_method=pr_merge_method,
         pr_delete_branch=bool(pr.get("delete_branch", True)),
         eval_enabled=bool(eval_cfg.get("enabled", False)),
+        eval_require_eval_plan=bool(eval_cfg.get("require_eval_plan", False)),
         eval_soft_gate_on_regression=bool(eval_cfg.get("soft_gate_on_regression", True)),
         ledger_enabled=bool(ledger_cfg.get("enabled", False)),
         ledger_path=str(ledger_cfg.get("path", "")),

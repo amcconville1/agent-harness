@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from pathlib import Path
 
 from .config import HarnessConfig
@@ -259,4 +261,88 @@ def render_summary(folded: dict) -> str:
         for p in sorted(folded["problems"].values(), key=lambda x: (-x["hits"], x["problem_key"])):
             title = f" — {p['title']}" if p["title"] else ""
             lines.append(f"- `{p['problem_key']}` (hits: {p['hits']}, entries: {', '.join(p['entry_ids'])}){title}")
+    return "\n".join(lines) + "\n"
+
+
+SHARED_LEDGER_ENV = "HARNESS_SHARED_LEDGER"
+
+
+def repo_fingerprint(project_name: str) -> str:
+    return hashlib.sha256(project_name.encode("utf-8")).hexdigest()[:12]
+
+
+def append_shared_entry(project_name: str, *, verdict: str, process: dict, needs_reflection: bool) -> bool:
+    """Append structured-only cross-repo metrics to $HARNESS_SHARED_LEDGER (zero private prose — C11)."""
+    raw = os.environ.get(SHARED_LEDGER_ENV, "").strip()
+    if not raw:
+        return False
+    spath = Path(raw)
+    with file_lock(spath.with_suffix(".lock")):
+        _append_raw(
+            spath,
+            {
+                "kind": "cross_repo_entry",
+                "at": now_iso(),
+                "repo_hash": repo_fingerprint(project_name),
+                "verdict": verdict,
+                "build_attempts": int(process.get("build_attempts", 0)),
+                "review_rounds": int(process.get("review_rounds", 0)),
+                "wall_s": float(process.get("wall_s", 0.0)),
+                "builder": str(process.get("builder", "unknown")),
+                "reviewer": str(process.get("reviewer", "unknown")),
+                "needs_reflection": bool(needs_reflection),
+            },
+        )
+    return True
+
+
+def append_shared_reflection(project_name: str, *, problem_key: str, model: str) -> bool:
+    """Append structured-only problem_key hit to $HARNESS_SHARED_LEDGER (zero prose — C11)."""
+    raw = os.environ.get(SHARED_LEDGER_ENV, "").strip()
+    if not raw or not problem_key:
+        return False
+    spath = Path(raw)
+    with file_lock(spath.with_suffix(".lock")):
+        _append_raw(
+            spath,
+            {
+                "kind": "cross_repo_reflection",
+                "at": now_iso(),
+                "repo_hash": repo_fingerprint(project_name),
+                "problem_key": problem_key,
+                "model": model,
+            },
+        )
+    return True
+
+
+def render_shared_summary(shared_path: Path) -> str:
+    """Fold structured cross-repo records into a Markdown digest."""
+    recs = read_records(shared_path)
+    entries = [r for r in recs if r.get("kind") == "cross_repo_entry"]
+    refls = [r for r in recs if r.get("kind") == "cross_repo_reflection"]
+    repos = {str(r.get("repo_hash", "")) for r in entries if r.get("repo_hash")}
+    avg_rev = round(sum(int(r.get("review_rounds", 0)) for r in entries) / len(entries), 2) if entries else 0.0
+    by_key: dict[str, dict] = {}
+    for r in refls:
+        pk = str(r.get("problem_key", "")).strip()
+        if not pk:
+            continue
+        g = by_key.setdefault(pk, {"hits": 0, "repos": set()})
+        g["hits"] += 1
+        if r.get("repo_hash"):
+            g["repos"].add(str(r["repo_hash"]))
+    lines = [
+        "# Cross-Repo Harness Summary",
+        "",
+        f"- Merged runs: {len(entries)} across {len(repos)} repo(s) | Avg review rounds: {avg_rev}",
+        f"- Recurring problem keys: {len(by_key)}",
+        "",
+        "## Problem Keys",
+    ]
+    if not by_key:
+        lines.append("- (none recorded yet)")
+    else:
+        for pk, g in sorted(by_key.items(), key=lambda kv: (-kv[1]["hits"], kv[0])):
+            lines.append(f"- `{pk}` (hits: {g['hits']}, repos: {len(g['repos'])})")
     return "\n".join(lines) + "\n"

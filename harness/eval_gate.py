@@ -14,9 +14,9 @@ import subprocess
 import time
 
 from .config import EvalSpec, HarnessConfig
-from .git_ops import GitError, head_sha, is_clean, match_protected
+from .git_ops import GitError, git, head_sha, is_clean, match_protected, remove_worktree
 from .runners import run_process_tree
-from .tasks import TaskState, _atomic_write, log_event, now_iso
+from .tasks import TaskState, _atomic_write, load_state, log_event, now_iso
 
 
 @dataclass(frozen=True)
@@ -337,3 +337,62 @@ def maybe_advance_baseline(
         return False
     save_baseline(cfg.state_path, st.eval_suite, landed_commit, metrics)
     return True
+
+
+def eval_task_commit(cfg: HarnessConfig, task_id: str, suite: str, *, label: str = "") -> EvalResult:
+    """Evaluate a merged task in isolation by comparing landed_commit against its parent (C16, D10)."""
+    spec = find_eval_spec(cfg, suite)
+    st = load_state(cfg.state_path, task_id)
+    if not st.landed_commit:
+        raise ValueError(f"Task {task_id} has no landed commit recorded.")
+    landed = st.landed_commit
+    parent = git(cfg.root, "rev-parse", f"{landed}^")
+    if spec.gpu and not cfg.gpu_checks_enabled:
+        res = EvalResult(spec.name, "skipped", {}, 0, landed, False, parent, 0.0, "gpu checks disabled")
+        log_event(cfg.state_path, "eval.end", suite=res.suite, verdict=res.verdict, metrics={}, sample_size=0,
+                  commit=landed, dirty=False, baseline_commit=parent, duration_s=0.0, task=task_id, attempt=0, label=label)
+        return res
+
+    wt_root = cfg.resolved_worktree_dir
+    wt_root.mkdir(parents=True, exist_ok=True)
+    base_wt = wt_root / f"_eval-{task_id}-base"
+    head_wt = wt_root / f"_eval-{task_id}-head"
+    for p in (base_wt, head_wt):
+        if p.exists():
+            remove_worktree(cfg.root, p)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = cfg.state_path / "runs" / task_id
+    base_out = out_dir / f"eval-{spec.name}-parent-{stamp}.json"
+    head_out = out_dir / f"eval-{spec.name}-landed-{stamp}.json"
+    try:
+        git(cfg.root, "worktree", "add", "--detach", str(base_wt), parent)
+        git(cfg.root, "worktree", "add", "--detach", str(head_wt), landed)
+        b_cwd, h_cwd = (base_wt / spec.cwd).resolve(), (head_wt / spec.cwd).resolve()
+        b_pay, b_dur, b_err = _execute_eval_cmd(cfg, spec, b_cwd, base_out)
+        h_pay, h_dur, h_err = _execute_eval_cmd(cfg, spec, h_cwd, head_out)
+        dur = round(b_dur + h_dur, 2)
+        if b_err or h_err:
+            err = f"parent: {b_err}" if b_err else f"landed: {h_err}"
+            res = EvalResult(spec.name, "invalid-eval", {}, 0, landed, False, parent, dur, err, output_path=head_out)
+        else:
+            b_ok, b_met, _, _, _, b_verr = validate_eval_payload(b_pay, spec, b_cwd)
+            h_ok, h_met, h_n, h_notes, h_arts, h_verr = validate_eval_payload(h_pay, spec, h_cwd)
+            if not b_ok or not h_ok:
+                err = f"parent: {b_verr}" if not b_ok else f"landed: {h_verr}"
+                res = EvalResult(spec.name, "invalid-eval", h_met, h_n, landed, False, parent, dur, err,
+                                 notes=h_notes, artifacts=h_arts, output_path=head_out)
+            else:
+                if h_arts:
+                    copy_eval_artifacts(h_cwd, cfg.artifacts_path / task_id, spec.name, h_arts)
+                verdict, summary = compute_verdict(h_met, spec, b_met, comparable=True)
+                res = EvalResult(spec.name, verdict, h_met, h_n, landed, False, parent, dur, summary,
+                                 notes=h_notes, artifacts=h_arts, output_path=head_out)
+    finally:
+        remove_worktree(cfg.root, base_wt)
+        remove_worktree(cfg.root, head_wt)
+
+    log_event(cfg.state_path, "eval.end", suite=res.suite, verdict=res.verdict, metrics=res.metrics,
+              sample_size=res.sample_size, commit=landed, dirty=False, baseline_commit=parent,
+              duration_s=res.duration_s, task=task_id, attempt=0, label=label)
+    return res
