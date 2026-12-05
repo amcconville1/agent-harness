@@ -50,6 +50,7 @@ class EvalSpec:
     timeout_s: int = 180
     min_samples: int = 1
     gpu: bool = False
+    inline: bool = False
     metrics: dict[str, MetricSpec] = field(default_factory=dict)
 
 
@@ -88,6 +89,8 @@ class HarnessConfig:
     pr_auto_merge: bool = True
     pr_merge_method: str = "squash"
     pr_delete_branch: bool = True
+    eval_enabled: bool = False
+    eval_soft_gate_on_regression: bool = True
 
     @property
     def tasks_path(self) -> Path:
@@ -205,6 +208,9 @@ def load_config(root: Path | None = None) -> HarnessConfig:
             if isinstance(raw_tol, bool) or not isinstance(raw_tol, (int, float)) or not math.isfinite(raw_tol) or raw_tol < 0:
                 raise ConfigError(f"[[evals]] {ename!r}.metrics.{mname}.tolerance must be a finite number >= 0")
             metrics[str(mname)] = MetricSpec(direction=direction, tolerance=float(raw_tol))
+        is_inline = bool(entry.get("inline", False))
+        if is_inline and any(e.inline for e in evals):
+            raise ConfigError("At most one [[evals]] entry may set `inline = true`")
         evals.append(
             EvalSpec(
                 name=ename,
@@ -213,9 +219,14 @@ def load_config(root: Path | None = None) -> HarnessConfig:
                 timeout_s=max(1, int(entry.get("timeout_s", 180))),
                 min_samples=max(1, int(entry.get("min_samples", 1))),
                 gpu=bool(entry.get("gpu", False)),
+                inline=is_inline,
                 metrics=metrics,
             )
         )
+
+    eval_cfg = raw.get("eval", {})
+    if not isinstance(eval_cfg, dict):
+        raise ConfigError("[eval] must be a table")
 
     review = raw.get("review", {})
     loop = raw.get("loop", {})
@@ -266,6 +277,8 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         pr_auto_merge=bool(pr.get("auto_merge", True)),
         pr_merge_method=pr_merge_method,
         pr_delete_branch=bool(pr.get("delete_branch", True)),
+        eval_enabled=bool(eval_cfg.get("enabled", False)),
+        eval_soft_gate_on_regression=bool(eval_cfg.get("soft_gate_on_regression", True)),
     )
 
 
@@ -330,10 +343,14 @@ name = "tests"
 command = "python -m pytest -q"
 timeout_s = 120
 
-# Optional standalone eval suites (run via `harness eval --suite <name> [--baseline]`).
+# Optional Stage 6 inline eval gate and standalone eval suites (`harness eval --suite <name>`).
 # Scripts read HARNESS_EVAL_OUT from the environment and write JSON there.
+# [eval]
+# enabled = false
+# soft_gate_on_regression = true
 # [[evals]]
 # name = "fast-probe"
+# inline = true
 # command = "python scripts/eval_probe.py"
 # timeout_s = 180
 # min_samples = 1

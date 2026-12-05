@@ -51,6 +51,9 @@ class TaskState:
     ticket_findings: list[str] = field(default_factory=list)
     pr_url: str = ""
     pr_number: str = ""
+    eval_suite: str = ""
+    eval_verdict: str = ""
+    eval_summary: str = ""
     updated_at: str = ""
 
     def to_dict(self) -> dict:
@@ -74,6 +77,9 @@ class TaskState:
             "ticket_findings": list(self.ticket_findings),
             "pr_url": self.pr_url,
             "pr_number": self.pr_number,
+            "eval_suite": self.eval_suite,
+            "eval_verdict": self.eval_verdict,
+            "eval_summary": self.eval_summary,
             "updated_at": self.updated_at,
         }
 
@@ -99,6 +105,9 @@ class TaskState:
             ticket_findings=list(data.get("ticket_findings", [])),
             pr_url=str(data.get("pr_url", "")),
             pr_number=str(data.get("pr_number", "")),
+            eval_suite=str(data.get("eval_suite", "")),
+            eval_verdict=str(data.get("eval_verdict", "")),
+            eval_summary=str(data.get("eval_summary", "")),
             updated_at=str(data.get("updated_at", "")),
         )
 
@@ -331,6 +340,9 @@ def render_pr_summary(
         verif_lines.append(f"- Code review: {verdict} after {len(reviews)} round(s){by}.")
     else:
         verif_lines.append("- Code review: not run.")
+    if st.eval_suite or st.eval_verdict:
+        ev_detail = f" — {st.eval_summary}" if st.eval_summary else ""
+        verif_lines.append(f"- Eval (`{st.eval_suite or 'inline'}`): {st.eval_verdict or 'unknown'}{ev_detail}")
 
     notes: list[str] = []
     if prot:
@@ -343,6 +355,14 @@ def render_pr_summary(
             f"- Touches visual/feel paths: {', '.join(f'`{p}`' for p in st.visual_gate_paths)} "
             f"(review visual evidence on Mission Control or `harness task approve {task.id}`)."
         )
+    if st.eval_verdict in ("regressed", "invalid-eval"):
+        ev_detail = f" ({st.eval_summary})" if st.eval_summary else ""
+        notes.append(
+            f"- Eval `{st.eval_suite or 'inline'}` {st.eval_verdict}{ev_detail} "
+            f"(approve via Mission Control or `harness task approve {task.id}`)."
+        )
+    elif st.eval_verdict == "not-comparable":
+        notes.append(f"- Eval `{st.eval_suite or 'inline'}` not comparable ({st.eval_summary or 'baseline not ancestor'}).")
     if st.landed_commit:
         notes.append(
             f"- Merged `{st.landed_commit[:8]}` onto `{focus_branch}`. "

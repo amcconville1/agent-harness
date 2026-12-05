@@ -9,13 +9,14 @@ import math
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import time
 
 from .config import EvalSpec, HarnessConfig
 from .git_ops import GitError, head_sha, is_clean, match_protected
 from .runners import run_process_tree
-from .tasks import _atomic_write, log_event, now_iso
+from .tasks import TaskState, _atomic_write, log_event, now_iso
 
 
 @dataclass(frozen=True)
@@ -267,3 +268,72 @@ def run_eval(
     comparable = is_ancestor(repo_dir, base_commit) if (base_metrics is not None and base_commit) else True
     verdict, summary = compute_verdict(metrics, spec, base_metrics, comparable=comparable)
     return finish(verdict, summary, metrics=metrics, sample_size=sample_size, dur=dur, notes=notes, artifacts=artifacts, path=out_path)
+
+
+def find_inline_eval(cfg: HarnessConfig) -> EvalSpec | None:
+    if not cfg.eval_enabled:
+        return None
+    return next((s for s in cfg.evals if s.inline), None)
+
+
+def copy_eval_artifacts(eval_cwd: Path, artifacts_dir: Path, suite: str, artifacts: tuple[str, ...]) -> list[str]:
+    """Copy validated eval artifacts into `<artifacts_dir>/<suite>-<name>`."""
+    if not artifacts:
+        return []
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    cwd_res = eval_cwd.resolve()
+    for rel in artifacts:
+        src = (cwd_res / rel).resolve()
+        if not src.is_relative_to(cwd_res) or not src.is_file():
+            continue
+        dst_name = f"{suite}-{src.name}"
+        shutil.copy2(src, artifacts_dir / dst_name)
+        copied.append(dst_name)
+    return copied
+
+
+def run_inline_eval(cfg: HarnessConfig, task_id: str, attempt: int, wt: Path) -> EvalResult | None:
+    """Run the configured inline [[evals]] suite for a task worktree and copy its artifacts."""
+    spec = find_inline_eval(cfg)
+    if spec is None:
+        return None
+    res = run_eval(cfg, spec.name, cwd=wt, task_id=task_id, attempt=attempt)
+    if res.artifacts:
+        copy_eval_artifacts((wt / spec.cwd).resolve(), cfg.artifacts_path / task_id, spec.name, res.artifacts)
+    return res
+
+
+def maybe_advance_baseline(
+    cfg: HarnessConfig,
+    st: TaskState,
+    *,
+    landed_commit: str,
+    approved: bool = False,
+) -> bool:
+    """Advance the suite baseline on merge for `improved`, or `regressed` with human approval (E8)."""
+    if not st.eval_suite or not landed_commit:
+        return False
+    should_advance = st.eval_verdict == "improved" or (st.eval_verdict == "regressed" and approved)
+    if not should_advance:
+        return False
+    attempt = max(1, st.attempts)
+    saved_path = cfg.state_path / "runs" / st.id / f"eval-{st.eval_suite}-{attempt:02d}.json"
+    if not saved_path.is_file():
+        return False
+    try:
+        payload = json.loads(saved_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    raw_metrics = payload.get("metrics") if isinstance(payload, dict) else None
+    if not isinstance(raw_metrics, dict):
+        return False
+    metrics = {
+        str(k): float(v)
+        for k, v in raw_metrics.items()
+        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    }
+    if not metrics:
+        return False
+    save_baseline(cfg.state_path, st.eval_suite, landed_commit, metrics)
+    return True
