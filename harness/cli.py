@@ -8,9 +8,9 @@ from pathlib import Path
 import sys
 
 from .board import serve_board
-from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
-from .eval_gate import check_eval_protection, eval_task_commit, run_eval
-from .git_ops import GitError, current_branch, revert_commit
+from .config import ConfigError, DEFAULT_CONFIG_NAME, HarnessConfig, STARTER_TOML, load_config
+from .eval_gate import check_eval_protection, eval_task_commit, find_inline_eval, load_baseline, run_eval
+from .git_ops import GitError, current_branch, git, revert_commit
 from .ledger import (
     SHARED_LEDGER_ENV,
     append_invalidation,
@@ -45,6 +45,54 @@ from .tasks import (
 )
 
 
+def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
+    """Return actionable setup warnings shared by `harness init` and `harness doctor`."""
+    warnings: list[str] = []
+    try:
+        in_git = git(cfg.root, "rev-parse", "--is-inside-work-tree").lower() == "true"
+    except (GitError, OSError):
+        in_git = False
+    if not in_git:
+        warnings.append("Not a git repository (run `git init` and make an initial commit).")
+    else:
+        try:
+            git(cfg.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{cfg.focus_branch}")
+        except GitError:
+            warnings.append(f"Focus branch `{cfg.focus_branch}` does not exist yet (commit first or update [project].focus_branch).")
+        root_res, state_res = cfg.root.resolve(), cfg.state_path.resolve()
+        if state_res.is_relative_to(root_res):
+            rel_state = state_res.relative_to(root_res).as_posix()
+            if rel_state and rel_state != ".":
+                try:
+                    git(cfg.root, "check-ignore", "-q", f"{rel_state}/")
+                except GitError:
+                    warnings.append(f"State dir `{rel_state}/` is not gitignored (add `{rel_state}/` to .gitignore).")
+    for doc in cfg.docs:
+        if not (cfg.root / doc).is_file():
+            warnings.append(f"Configured doc `{doc}` not found (create it or update [project].docs).")
+    if "build" not in cfg.tiers:
+        warnings.append("Missing `[tiers.build]` in harness.toml.")
+    for tier_name, target in cfg.tiers.items():
+        if not runner_available(cfg.runners[target.runner]):
+            warnings.append(f"Tier `[tiers.{tier_name}]` uses runner `{target.runner}`, which is missing on PATH.")
+    build_t, review_t = cfg.tiers.get("build"), cfg.tiers.get("review")
+    if cfg.review_require_different and build_t and review_t and (build_t.runner, build_t.model) == (review_t.runner, review_t.model):
+        warnings.append(
+            f"[tiers.build] and [tiers.review] both use `{build_t.runner}/{build_t.model}` "
+            "while `[review].require_different = true`."
+        )
+    if cfg.eval_enabled:
+        inline = find_inline_eval(cfg)
+        if inline is None:
+            warnings.append("`[eval].enabled = true` but no `[[evals]]` entry sets `inline = true`.")
+        elif load_baseline(cfg.state_path, inline.name) is None:
+            warnings.append(
+                f"Inline eval `{inline.name}` has no baseline yet "
+                f"(commit setup, then run `harness eval --suite {inline.name} --baseline`)."
+            )
+    return warnings
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     root = Path(args.path).resolve()
     cfg_path = root / DEFAULT_CONFIG_NAME
@@ -55,9 +103,20 @@ def cmd_init(args: argparse.Namespace) -> int:
         branch = current_branch(root)
     except GitError:
         branch = "main"
+    if branch == "HEAD":
+        branch = "main"
     name = args.name or root.name
     cfg_path.write_text(STARTER_TOML.format(name=name, branch=branch), encoding="utf-8", newline="\n")
     print(f"Created {cfg_path} (project={name}, focus_branch={branch}).")
+    cfg = load_config(root)
+    detected = [r.name for r in cfg.runners.values() if runner_available(r)]
+    print(f"Detected runners: {', '.join(detected) if detected else 'none'}")
+    warnings = _onboarding_warnings(cfg)
+    if warnings:
+        print("Next steps before your first `harness run`:")
+        for w in warnings:
+            print(f"  - {w}")
+        print("Run `harness doctor` after updating harness.toml and committing setup.")
     return 0
 
 
@@ -90,6 +149,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             authed, _detail = pr_auth_status(cfg)
             status = "OK (authenticated)" if authed else f"not logged in — run `{cfg.pr_command} auth login`"
             print(f"PR provider: {cfg.pr_command}: {status}")
+    warnings = _onboarding_warnings(cfg)
+    if warnings:
+        print("Setup warnings:")
+        for w in warnings:
+            print(f"  - WARNING: {w}")
     return 0
 
 
