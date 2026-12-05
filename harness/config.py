@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import tomllib
 
@@ -36,6 +37,23 @@ class CheckSpec:
 
 
 @dataclass(frozen=True)
+class MetricSpec:
+    direction: str  # "higher" | "lower"
+    tolerance: float = 0.0
+
+
+@dataclass(frozen=True)
+class EvalSpec:
+    name: str
+    command: str
+    cwd: str = "."
+    timeout_s: int = 180
+    min_samples: int = 1
+    gpu: bool = False
+    metrics: dict[str, MetricSpec] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class HarnessConfig:
     root: Path
     project_name: str
@@ -46,6 +64,7 @@ class HarnessConfig:
     docs: tuple[str, ...] = ("AGENTS.md",)
     protected: tuple[str, ...] = ("harness.toml", "AGENTS.md")
     checks: tuple[CheckSpec, ...] = ()
+    evals: tuple[EvalSpec, ...] = ()
     runners: dict[str, RunnerSpec] = field(default_factory=dict)
     tiers: dict[str, TierTarget] = field(default_factory=dict)
     review_max_rounds: int = 3
@@ -163,6 +182,41 @@ def load_config(root: Path | None = None) -> HarnessConfig:
             )
         )
 
+    evals: list[EvalSpec] = []
+    seen_evals: set[str] = set()
+    for entry in raw.get("evals", []):
+        if not isinstance(entry, dict) or not entry.get("name") or not entry.get("command"):
+            raise ConfigError("Each [[evals]] entry requires `name` and `command`")
+        ename = str(entry["name"])
+        if ename in seen_evals:
+            raise ConfigError(f"Duplicate [[evals]] name: {ename!r}")
+        seen_evals.add(ename)
+        raw_metrics = entry.get("metrics", {})
+        if not isinstance(raw_metrics, dict):
+            raise ConfigError(f"[[evals]] {ename!r}: `metrics` must be a table")
+        metrics: dict[str, MetricSpec] = {}
+        for mname, mspec in raw_metrics.items():
+            if not isinstance(mspec, dict):
+                raise ConfigError(f"[[evals]] {ename!r}.metrics.{mname} must be a table")
+            direction = str(mspec.get("direction", ""))
+            if direction not in ("higher", "lower"):
+                raise ConfigError(f"[[evals]] {ename!r}.metrics.{mname}.direction must be 'higher' or 'lower'")
+            raw_tol = mspec.get("tolerance", 0.0)
+            if isinstance(raw_tol, bool) or not isinstance(raw_tol, (int, float)) or not math.isfinite(raw_tol) or raw_tol < 0:
+                raise ConfigError(f"[[evals]] {ename!r}.metrics.{mname}.tolerance must be a finite number >= 0")
+            metrics[str(mname)] = MetricSpec(direction=direction, tolerance=float(raw_tol))
+        evals.append(
+            EvalSpec(
+                name=ename,
+                command=str(entry["command"]),
+                cwd=str(entry.get("cwd", ".")),
+                timeout_s=max(1, int(entry.get("timeout_s", 180))),
+                min_samples=max(1, int(entry.get("min_samples", 1))),
+                gpu=bool(entry.get("gpu", False)),
+                metrics=metrics,
+            )
+        )
+
     review = raw.get("review", {})
     loop = raw.get("loop", {})
     raw_loop_env = loop.get("env", {})
@@ -188,6 +242,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         docs=tuple(str(d) for d in proj.get("docs", ["AGENTS.md"])),
         protected=tuple(str(p) for p in raw.get("protected", {}).get("paths", ["harness.toml", "AGENTS.md"])),
         checks=tuple(checks),
+        evals=tuple(evals),
         runners=runners,
         tiers=tiers,
         review_max_rounds=max(1, int(review.get("max_rounds", 3))),
@@ -274,4 +329,14 @@ model = "gemini-2.5-flash"
 name = "tests"
 command = "python -m pytest -q"
 timeout_s = 120
+
+# Optional standalone eval suites (run via `harness eval --suite <name> [--baseline]`).
+# Scripts read HARNESS_EVAL_OUT from the environment and write JSON there.
+# [[evals]]
+# name = "fast-probe"
+# command = "python scripts/eval_probe.py"
+# timeout_s = 180
+# min_samples = 1
+# [evals.metrics]
+# quality_score = {{ direction = "higher", tolerance = 0.2 }}
 """

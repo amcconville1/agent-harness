@@ -8,6 +8,7 @@ import sys
 
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
+from .eval_gate import check_eval_protection, run_eval
 from .git_ops import GitError, current_branch, revert_commit
 from .loop import (
     approve_task,
@@ -60,6 +61,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name, target in cfg.tiers.items():
         print(f"  - {name:10s} -> {target.runner} / {target.model}")
     print(f"Checks: {len(cfg.checks)} configured (GPU checks {'on' if cfg.gpu_checks_enabled else 'off'})")
+    if cfg.evals:
+        print(f"Evals: {len(cfg.evals)} configured")
+        for spec in cfg.evals:
+            status, unprotected = check_eval_protection(cfg, spec)
+            if status == "protected":
+                print(f"  - {spec.name:12s} protected")
+            elif status == "unprotected":
+                print(f"  - {spec.name:12s} WARNING: unprotected eval script(s): {', '.join(unprotected)}")
+            else:
+                print(f"  - {spec.name:12s} cannot verify (no repo file token matched in command)")
     if cfg.pr_enabled:
         if not pr_available(cfg):
             print(f"PR provider: {cfg.pr_command}: missing")
@@ -253,6 +264,23 @@ def cmd_revert(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.project) if args.project else None)
+    res = run_eval(
+        cfg,
+        args.suite,
+        save_as_baseline=bool(args.baseline),
+        label=args.label or "",
+    )
+    print(f"eval {res.suite}: {res.verdict} ({res.duration_s}s) — {res.summary}")
+    if res.metrics:
+        pairs = ", ".join(f"{k}={v:g}" for k, v in sorted(res.metrics.items()))
+        print(f"  metrics: {pairs} (n={res.sample_size})")
+    for note in res.notes:
+        print(f"  note: {note}")
+    return res.exit_code
+
+
 def cmd_board(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
     serve_board(cfg)
@@ -318,6 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
     prv = sub.add_parser("revert", help="Revert a merged task commit")
     prv.add_argument("id")
     prv.set_defaults(func=cmd_revert)
+
+    pev = sub.add_parser("eval", help="Run a configured [[evals]] suite")
+    pev.add_argument("--suite", required=True, help="Name of an [[evals]] entry in harness.toml")
+    pev.add_argument("--baseline", action="store_true", help="Save this run's metrics as the suite baseline")
+    pev.add_argument("--label", default="", help="Optional label logged in eval.end (e.g. model-swap)")
+    pev.set_defaults(func=cmd_eval)
 
     sub.add_parser("board", help="Start Mission Control web UI").set_defaults(func=cmd_board)
     return p

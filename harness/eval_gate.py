@@ -1,0 +1,269 @@
+"""Deterministic eval suite runner, baseline management, and verdict logic."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import time
+
+from .config import EvalSpec, HarnessConfig
+from .git_ops import GitError, head_sha, is_clean, match_protected
+from .runners import run_process_tree
+from .tasks import _atomic_write, log_event, now_iso
+
+
+@dataclass(frozen=True)
+class EvalResult:
+    suite: str
+    verdict: str  # improved | neutral | regressed | invalid-eval | not-comparable | skipped
+    metrics: dict[str, float]
+    sample_size: int
+    commit: str
+    dirty: bool
+    baseline_commit: str
+    duration_s: float
+    summary: str
+    notes: tuple[str, ...] = ()
+    artifacts: tuple[str, ...] = ()
+    output_path: Path | None = None
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.verdict in ("regressed", "invalid-eval") else 0
+
+
+def find_eval_spec(cfg: HarnessConfig, name: str) -> EvalSpec:
+    for spec in cfg.evals:
+        if spec.name == name:
+            return spec
+    known = ", ".join(s.name for s in cfg.evals) or "(none)"
+    raise ValueError(f"Unknown eval suite {name!r}. Configured [[evals]]: {known}")
+
+
+def baseline_path(state_dir: Path, suite: str) -> Path:
+    return state_dir / "evals" / f"{suite}.baseline.json"
+
+
+def load_baseline(state_dir: Path, suite: str) -> dict | None:
+    p = baseline_path(state_dir, suite)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_baseline(state_dir: Path, suite: str, commit: str, metrics: dict[str, float]) -> Path:
+    p = baseline_path(state_dir, suite)
+    _atomic_write(p, json.dumps({"suite": suite, "commit": commit, "at": now_iso(), "metrics": dict(metrics)}, indent=2) + "\n")
+    return p
+
+
+def is_ancestor(repo: Path, ancestor_sha: str, descendant: str = "HEAD") -> bool:
+    if not ancestor_sha:
+        return False
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor_sha, descendant],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def validate_eval_payload(
+    payload: object, spec: EvalSpec, eval_cwd: Path
+) -> tuple[bool, dict[str, float], int, tuple[str, ...], tuple[str, ...], str]:
+    """Validate an eval JSON payload against spec and artifact containment rules."""
+    if not isinstance(payload, dict):
+        return False, {}, 0, (), (), "eval output JSON must be an object"
+    if payload.get("valid") is not True:
+        return False, {}, 0, (), (), "eval reported valid != true"
+    n = payload.get("sample_size")
+    if isinstance(n, bool) or not isinstance(n, int) or n < spec.min_samples:
+        return False, {}, 0, (), (), f"sample_size {n!r} < min_samples {spec.min_samples}"
+    raw_metrics = payload.get("metrics")
+    if not isinstance(raw_metrics, dict):
+        return False, {}, n, (), (), "missing or invalid `metrics` object"
+
+    metrics: dict[str, float] = {}
+    for k, v in raw_metrics.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            if k in spec.metrics:
+                return False, {}, n, (), (), f"metric {k!r} is non-finite or non-numeric ({v!r})"
+            continue
+        metrics[str(k)] = float(v)
+    for req in spec.metrics:
+        if req not in metrics:
+            return False, {}, n, (), (), f"missing declared metric {req!r}"
+
+    cwd_res = eval_cwd.resolve()
+    raw_arts = payload.get("artifacts") or []
+    if not isinstance(raw_arts, list):
+        return False, metrics, n, (), (), "`artifacts` must be a list"
+    artifacts: list[str] = []
+    for item in raw_arts:
+        if not isinstance(item, str) or not item.strip():
+            return False, metrics, n, (), (), f"invalid artifact path {item!r}"
+        resolved = (cwd_res / item).resolve()
+        if not resolved.is_relative_to(cwd_res):
+            return False, metrics, n, (), (), f"artifact {item!r} escapes eval cwd"
+        if not resolved.is_file() or resolved.stat().st_size <= 0:
+            return False, metrics, n, (), (), f"artifact {item!r} missing or empty"
+        artifacts.append(resolved.relative_to(cwd_res).as_posix())
+
+    raw_notes = payload.get("notes") or []
+    notes = tuple(str(x) for x in raw_notes) if isinstance(raw_notes, list) else ()
+    return True, metrics, n, notes, tuple(artifacts), ""
+
+
+def compute_verdict(
+    metrics: dict[str, float],
+    spec: EvalSpec,
+    baseline_metrics: dict[str, float] | None,
+    *,
+    comparable: bool = True,
+    is_baseline: bool = False,
+) -> tuple[str, str]:
+    """Deterministically compare eval metrics against a stored baseline."""
+    if is_baseline:
+        return "neutral", "baseline saved"
+    if baseline_metrics is None:
+        return "neutral", "no baseline recorded"
+    if not comparable:
+        return "not-comparable", "baseline commit is not an ancestor of HEAD"
+
+    regressed: list[str] = []
+    improved: list[str] = []
+    for name, mspec in spec.metrics.items():
+        if name not in baseline_metrics:
+            continue
+        base, cur = baseline_metrics[name], metrics[name]
+        delta, tol = cur - base, mspec.tolerance
+        worse = (delta < -tol) if mspec.direction == "higher" else (delta > tol)
+        better = (delta > tol) if mspec.direction == "higher" else (delta < -tol)
+        if worse:
+            regressed.append(f"{name} {base:g}->{cur:g} ({delta:+g})")
+        elif better:
+            improved.append(f"{name} {base:g}->{cur:g} ({delta:+g})")
+    if regressed:
+        return "regressed", "; ".join(regressed)
+    if improved:
+        return "improved", "; ".join(improved)
+    return "neutral", "within tolerance"
+
+
+def check_eval_protection(cfg: HarnessConfig, spec: EvalSpec) -> tuple[str, list[str]]:
+    """Inspect repo-local file tokens in spec.command against [protected].paths."""
+    try:
+        tokens = shlex.split(spec.command, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = spec.command.split()
+    root_res = cfg.root.resolve()
+    eval_cwd = (cfg.root / spec.cwd).resolve()
+    found: list[str] = []
+    for tok in tokens:
+        clean = tok.strip("\"'")
+        if not clean or clean.startswith("-"):
+            continue
+        for base in (eval_cwd, root_res):
+            cand = (base / clean).resolve()
+            if cand.is_file() and cand.is_relative_to(root_res):
+                rel = cand.relative_to(root_res).as_posix()
+                if rel not in found:
+                    found.append(rel)
+                break
+    if not found:
+        return "cannot verify", []
+    protected = set(match_protected(found, cfg.protected))
+    unprotected = [p for p in found if p not in protected]
+    return ("protected", []) if not unprotected else ("unprotected", unprotected)
+
+
+def _execute_eval_cmd(cfg: HarnessConfig, spec: EvalSpec, eval_cwd: Path, out_path: Path) -> tuple[object | None, float, str]:
+    """Delete any stale output file, run spec.command, and load JSON from HARNESS_EVAL_OUT."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.unlink(missing_ok=True)
+    env = {**os.environ, **cfg.loop_env, "HARNESS_EVAL_OUT": str(out_path)}
+    t0 = time.monotonic()
+    rc, _out, _err, timed_out = run_process_tree(spec.command, cwd=eval_cwd, env=env, shell=True, timeout_s=spec.timeout_s)
+    dur = round(time.monotonic() - t0, 2)
+    if timed_out:
+        return None, dur, f"timed out after {spec.timeout_s}s"
+    if rc != 0:
+        return None, dur, f"exited with code {rc}"
+    if not out_path.is_file():
+        return None, dur, f"missing HARNESS_EVAL_OUT file ({out_path.name})"
+    try:
+        return json.loads(out_path.read_text(encoding="utf-8")), dur, ""
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, dur, f"invalid JSON in {out_path.name}: {exc}"
+
+
+def run_eval(
+    cfg: HarnessConfig,
+    suite: str,
+    *,
+    cwd: Path | None = None,
+    save_as_baseline: bool = False,
+    label: str = "",
+    task_id: str = "",
+    attempt: int = 0,
+    out_path: Path | None = None,
+) -> EvalResult:
+    """Execute one [[evals]] suite, validate its JSON file, and compute a deterministic verdict."""
+    spec = find_eval_spec(cfg, suite)
+    repo_dir = (cwd or cfg.root).resolve()
+    try:
+        commit, dirty = head_sha(repo_dir), not is_clean(repo_dir, ignore_untracked=True)
+    except GitError:
+        commit, dirty = "", False
+    if save_as_baseline and dirty:
+        raise ValueError("Refusing --baseline on a dirty working tree (tracked changes present).")
+
+    base = load_baseline(cfg.state_path, spec.name)
+    base_commit = str(base.get("commit", "")) if base else ""
+
+    def finish(verdict: str, summary: str, *, metrics: dict[str, float] | None = None, sample_size: int = 0,
+               dur: float = 0.0, notes: tuple[str, ...] = (), artifacts: tuple[str, ...] = (),
+               b_commit: str = base_commit, path: Path | None = None) -> EvalResult:
+        res = EvalResult(spec.name, verdict, metrics or {}, sample_size, commit, dirty, b_commit, dur, summary, notes, artifacts, path)
+        log_event(
+            cfg.state_path, "eval.end", suite=res.suite, verdict=res.verdict, metrics=res.metrics,
+            sample_size=res.sample_size, commit=res.commit, dirty=res.dirty, baseline_commit=res.baseline_commit,
+            duration_s=res.duration_s, task=task_id, attempt=attempt, label=label,
+        )
+        return res
+
+    if spec.gpu and not cfg.gpu_checks_enabled:
+        return finish("skipped", "gpu checks disabled")
+    if out_path is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out_path = (
+            cfg.state_path / "runs" / task_id / f"eval-{spec.name}-{attempt:02d}.json"
+            if task_id else cfg.state_path / "runs" / "standalone" / f"eval-{spec.name}-{stamp}.json"
+        )
+    eval_cwd = (repo_dir / spec.cwd).resolve()
+    payload, dur, err = _execute_eval_cmd(cfg, spec, eval_cwd, out_path)
+    if err:
+        return finish("invalid-eval", err, dur=dur, path=out_path)
+    ok, metrics, sample_size, notes, artifacts, v_err = validate_eval_payload(payload, spec, eval_cwd)
+    if not ok:
+        return finish("invalid-eval", v_err, metrics=metrics, sample_size=sample_size, dur=dur, notes=notes, artifacts=artifacts, path=out_path)
+
+    if save_as_baseline:
+        save_baseline(cfg.state_path, spec.name, commit, metrics)
+        verdict, summary = compute_verdict(metrics, spec, None, is_baseline=True)
+        return finish(verdict, summary, metrics=metrics, sample_size=sample_size, dur=dur, notes=notes, artifacts=artifacts, b_commit=commit, path=out_path)
+
+    base_metrics = base.get("metrics") if isinstance(base, dict) and isinstance(base.get("metrics"), dict) else None
+    comparable = is_ancestor(repo_dir, base_commit) if (base_metrics is not None and base_commit) else True
+    verdict, summary = compute_verdict(metrics, spec, base_metrics, comparable=comparable)
+    return finish(verdict, summary, metrics=metrics, sample_size=sample_size, dur=dur, notes=notes, artifacts=artifacts, path=out_path)
