@@ -6,23 +6,9 @@ Zero runtime dependencies (Python 3.11+ stdlib only). Works with **Gemini**, **C
 
 ## How a task moves
 
-```mermaid
-flowchart TD
-    T["1. Draft ticket (tasks/T-NNN.md)"] --> TR{"2. Ticket review (optional)"}
-    TR -. "revise" .-> T
-    TR -- "pass" --> B["3. Build in isolated worktree"]
-    B --> C{"4. Project checks"}
-    C -. "fail" .-> B
-    C -- "pass" --> R{"5. Cross-model code review"}
-    R -. "fix" .-> B
-    R -- "pass" --> G{"6. Gate: inline eval + protected/visual paths"}
-    G -- "needs human" --> H["Approve in CLI or Mission Control"]
-    G -- "clear" --> M["Merge to focus branch"]
-    H --> M
-    M -. "optional, post-merge" .-> L["Append to ledger.jsonl"]
-    L -. "async: harness ledger reflect" .-> P["Proposals (Director promotes to draft)"]
-    P -. "promote" .-> T
-```
+![agent-harness task lifecycle](docs/lifecycle.svg)
+
+*(For a full interactive walkthrough, open [`docs/visual-guide.html`](docs/visual-guide.html) in a browser.)*
 
 ## Design rules
 
