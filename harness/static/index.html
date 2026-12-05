@@ -393,6 +393,7 @@ function renderMission() {
       <h2>Needs You (${needs.length})</h2>
       ${needs.length ? needs.map(renderTaskRow).join("") : '<div class="muted">Nothing waiting on you. Click "+ New Task" to queue work.</div>'}
     </div>
+    ${renderProposalsCard()}
     ${renderBriefCards()}
     <div class="card">
       <h2>Live Pipeline</h2>
@@ -407,6 +408,23 @@ function renderMission() {
         </div>`;
       }).join("")}</div>
     </div>`;
+}
+
+function renderProposalsCard() {
+  const props = (DATA.ledger && DATA.ledger.proposals) || [];
+  if (!props.length) return "";
+  return `<div class="card">
+    <h2>Improvement Proposals (${props.length})</h2>
+    ${props.map(p => `<div class="row">
+      <span class="id">${esc(p.id)}</span>
+      <div class="grow">
+        <div><strong>${esc(p.title)}</strong> <span class="pill">${esc(p.problem_key)}</span> <span class="muted">hits: ${p.hits || 1}</span></div>
+        ${p.rationale ? `<div class="muted" style="font-size:12px">${esc(p.rationale)}</div>` : ""}
+      </div>
+      <button class="btn primary" data-ledger-prop="${esc(p.id)}" data-ledger-act="promote">Promote</button>
+      <button class="btn" data-ledger-prop="${esc(p.id)}" data-ledger-act="dismiss">Dismiss</button>
+    </div>`).join("")}
+  </div>`;
 }
 
 function renderTasks() {
@@ -443,6 +461,12 @@ function renderSystem() {
         <pre>${esc(Object.entries(DATA.tiers).map(([k,v]) => `${k.padEnd(8)} -> ${v.runner} / ${v.model}`).join("\n") || "(none)")}</pre>
         <h2 style="margin-top:14px">Deterministic Checks (${DATA.checks.length})</h2>
         <pre>${esc(DATA.checks.map(c => `${c.gpu ? "[GPU] " : "[CI]  "}${c.name}: ${c.command}`).join("\n") || "(none)")}</pre>
+        <h2 style="margin-top:14px">Recent Ledger Entries (${((DATA.ledger && DATA.ledger.entries) || []).length})</h2>
+        ${((DATA.ledger && DATA.ledger.entries) || []).slice(0, 10).map(e => `<div class="row">
+          <span class="id">${esc(e.id)}</span>
+          <div class="grow">${esc(e.task_id || "")} · <strong>${esc(e.verdict || "")}</strong>${e.reflection ? ` · <code>${esc(e.reflection.problem_key)}</code>` : ""}${e.invalidated ? ' <span class="pill needs-human">invalidated</span>' : ""}</div>
+          ${e.invalidated ? "" : `<button class="btn" data-ledger-inv="${esc(e.id)}">Invalidate</button>`}
+        </div>`).join("") || '<div class="muted">No ledger entries yet.</div>'}
       </div>
     </div>
     <div class="card">
@@ -714,6 +738,19 @@ document.body.addEventListener("click", e => {
   if (e.target.closest("[data-pr-link]")) { e.stopPropagation(); return; }
   const lb = e.target.closest("[data-lb]");
   if (lb) { e.stopPropagation(); openLightbox(Number(lb.dataset.lb)); return; }
+  const lp = e.target.closest("[data-ledger-prop]");
+  if (lp) {
+    e.stopPropagation();
+    post(`/api/ledger/proposals/${encodeURIComponent(lp.dataset.ledgerProp)}/${lp.dataset.ledgerAct}`);
+    return;
+  }
+  const li = e.target.closest("[data-ledger-inv]");
+  if (li) {
+    e.stopPropagation();
+    const reason = prompt(`Reason to invalidate ${li.dataset.ledgerInv}:`, "Broken or noisy eval");
+    if (reason !== null) post(`/api/ledger/${encodeURIComponent(li.dataset.ledgerInv)}/invalidate`, { reason });
+    return;
+  }
   const act = e.target.closest("[data-act]");
   if (act) {
     e.stopPropagation();

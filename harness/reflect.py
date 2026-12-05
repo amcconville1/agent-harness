@@ -8,9 +8,9 @@ import re
 
 from .config import HarnessConfig, TierTarget
 from .git_ops import GitError, repo_snapshot
-from .ledger import append_entry, append_reflection, fold_ledger, problem_index, read_records
+from .ledger import append_entry, append_proposal, append_reflection, fold_ledger, problem_index, promote_proposal, read_records
 from .runners import run_agent
-from .tasks import TaskState, log_event, save_run_log
+from .tasks import TaskState, load_state, log_event, save_run_log
 
 
 def rollup_task_telemetry(events_path: Path, st: TaskState) -> tuple[list[dict], dict]:
@@ -129,7 +129,8 @@ def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]]
         f"## Entry Data\n```json\n{json.dumps({k: entry.get(k) for k in ('task_id', 'suite', 'verdict', 'attempts', 'process')}, indent=2)}\n```\n\n"
         "Output a single JSON object with keys: "
         "`problem_key` (string `area/slug`), `title` (short 1-line problem summary), "
-        "`rationale` (why the issue occurred or was fixed), `observed` (concise outcome summary).\n"
+        "`rationale` (why the issue occurred or was fixed), `observed` (concise outcome summary), "
+        "and optional `proposal` (`{title, rationale, done_when: [str]}` only if a concrete follow-up is warranted).\n"
     )
 
 
@@ -192,6 +193,23 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
                 "model": f"{tier.runner}:{tier.model}",
             },
         )
+        prop = parsed.get("proposal")
+        task_id = str(entry.get("task_id", ""))
+        parent_depth = load_state(cfg.state_path, task_id).eval_depth if task_id else 0
+        if cfg.self_improve_mode != "off" and isinstance(prop, dict) and prop.get("title") and parent_depth < cfg.self_improve_max_depth:
+            pid = append_proposal(
+                ledger_path,
+                {
+                    "problem_key": pkey,
+                    "title": str(prop["title"]).strip(),
+                    "rationale": str(prop.get("rationale", "")).strip(),
+                    "done_when": [str(x) for x in (prop.get("done_when") or []) if str(x).strip()],
+                    "source_entry_id": entry["id"],
+                    "eval_depth": parent_depth,
+                },
+            )
+            if cfg.self_improve_mode == "draft":
+                promote_proposal(cfg, pid, ready=False)
         if not any(k == pkey for k, _ in keys):
             keys.append((pkey, title))
         ok_count += 1

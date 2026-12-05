@@ -94,6 +94,8 @@ class HarnessConfig:
     ledger_enabled: bool = False
     ledger_path: str = ""
     ledger_reflect_on_review_rounds: int = 2
+    self_improve_mode: str = "propose"
+    self_improve_max_depth: int = 1
 
     @property
     def tasks_path(self) -> Path:
@@ -240,6 +242,12 @@ def load_config(root: Path | None = None) -> HarnessConfig:
     ledger_cfg = raw.get("ledger", {})
     if not isinstance(ledger_cfg, dict):
         raise ConfigError("[ledger] must be a table")
+    si_cfg = raw.get("self_improve", {})
+    if not isinstance(si_cfg, dict):
+        raise ConfigError("[self_improve] must be a table")
+    si_mode = str(si_cfg.get("mode", "propose"))
+    if si_mode not in ("off", "propose", "draft"):
+        raise ConfigError(f"[self_improve].mode={si_mode!r} not in off|propose|draft")
 
     review = raw.get("review", {})
     loop = raw.get("loop", {})
@@ -295,6 +303,8 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         ledger_enabled=bool(ledger_cfg.get("enabled", False)),
         ledger_path=str(ledger_cfg.get("path", "")),
         ledger_reflect_on_review_rounds=max(1, int(ledger_cfg.get("reflect_on_review_rounds", 2))),
+        self_improve_mode=si_mode,
+        self_improve_max_depth=max(0, int(si_cfg.get("max_depth", 1))),
     )
 
 

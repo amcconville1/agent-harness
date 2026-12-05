@@ -17,6 +17,7 @@ from .git_ops import (
     git,
     revert_commit,
 )
+from .ledger import append_invalidation, fold_ledger, promote_proposal, read_records, set_proposal_status
 from .loop import approve_task, request_changes, review_and_revise_ticket, run_task
 from .runners import runner_available
 from .tasks import (
@@ -83,6 +84,32 @@ def _read_recent_events(ev_path: Path, limit: int = 40, max_bytes: int = 65_536)
     return events
 
 
+_LEDGER_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def _cached_ledger_summary(cfg: HarnessConfig) -> dict:
+    """Fold ledger only when file mtime_ns or size changes (C18)."""
+    lpath = cfg.resolved_ledger_path
+    if not lpath.is_file():
+        return {"entries": [], "proposals": [], "problems": []}
+    try:
+        st = lpath.stat()
+    except OSError:
+        return {"entries": [], "proposals": [], "problems": []}
+    key = str(lpath)
+    hit = _LEDGER_CACHE.get(key)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    folded = fold_ledger(read_records(lpath))
+    summary = {
+        "entries": list(reversed(folded["entries"][-20:])),
+        "proposals": [p for p in folded["proposals"] if p.get("status") == "proposed"],
+        "problems": list(folded["problems"].values()),
+    }
+    _LEDGER_CACHE[key] = (st.st_mtime_ns, st.st_size, summary)
+    return summary
+
+
 def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> dict:
     tasks = list_tasks(cfg.tasks_path)
     rows = []
@@ -136,6 +163,7 @@ def build_overview(cfg: HarnessConfig, active_runs: set[str] | None = None) -> d
         "tiers": tiers,
         "checks": [{"name": c.name, "command": c.command, "gpu": c.gpu} for c in cfg.checks],
         "events": events,
+        "ledger": _cached_ledger_summary(cfg),
     }
 
 
@@ -317,6 +345,29 @@ def make_handler(cfg: HarnessConfig):
                 return
 
             parts = [p for p in path.split("/") if p]
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "ledger" and parts[2] == "proposals":
+                pid, action = parts[3], parts[4]
+                try:
+                    if action == "promote":
+                        t = promote_proposal(cfg, pid, ready=bool(body.get("ready", False)))
+                        self._send_json({"ok": True, "task_id": t.id})
+                        return
+                    if action == "dismiss":
+                        set_proposal_status(cfg.resolved_ledger_path, pid, "dismissed", reason=str(body.get("reason", "")))
+                        self._send_json({"ok": True})
+                        return
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=404)
+                    return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "ledger" and parts[3] == "invalidate":
+                lid = parts[2]
+                reason = str(body.get("reason", "")).strip() or "Invalidated from Mission Control"
+                try:
+                    append_invalidation(cfg.resolved_ledger_path, lid, reason)
+                    self._send_json({"ok": True})
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=404)
+                return
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "task":
                 tid, action = parts[2], parts[3]
                 if not TASK_ID_RE.match(tid):

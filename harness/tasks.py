@@ -54,6 +54,7 @@ class TaskState:
     eval_suite: str = ""
     eval_verdict: str = ""
     eval_summary: str = ""
+    eval_depth: int = 0
     updated_at: str = ""
 
     def to_dict(self) -> dict:
@@ -80,6 +81,7 @@ class TaskState:
             "eval_suite": self.eval_suite,
             "eval_verdict": self.eval_verdict,
             "eval_summary": self.eval_summary,
+            "eval_depth": self.eval_depth,
             "updated_at": self.updated_at,
         }
 
@@ -108,6 +110,7 @@ class TaskState:
             eval_suite=str(data.get("eval_suite", "")),
             eval_verdict=str(data.get("eval_verdict", "")),
             eval_summary=str(data.get("eval_summary", "")),
+            eval_depth=int(data.get("eval_depth", 0)),
             updated_at=str(data.get("updated_at", "")),
         )
 

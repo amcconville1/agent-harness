@@ -10,7 +10,14 @@ from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
 from .eval_gate import check_eval_protection, run_eval
 from .git_ops import GitError, current_branch, revert_commit
-from .ledger import append_invalidation, fold_ledger, read_records, render_summary
+from .ledger import (
+    append_invalidation,
+    fold_ledger,
+    promote_proposal,
+    read_records,
+    render_summary,
+    set_proposal_status,
+)
 from .loop import (
     approve_task,
     land_task,
@@ -161,6 +168,13 @@ def cmd_task(args: argparse.Namespace) -> int:
                 print(f"{task.id}: ticket review PASS (marked ready)")
             else:
                 print(f"{task.id}: ticket review PASS")
+            if cfg.ledger_enabled:
+                probs = list(fold_ledger(read_records(cfg.resolved_ledger_path))["problems"].values())
+                if probs:
+                    top = sorted(probs, key=lambda x: (-x["hits"], x["problem_key"]))[:3]
+                    print("Ledger hints (advisory):")
+                    for p in top:
+                        print(f"  - {p['problem_key']} (hits={p['hits']}): {p['title']}")
             return 0
         _print_ticket_findings(task.id, findings)
         return 1
@@ -314,6 +328,22 @@ def cmd_ledger(args: argparse.Namespace) -> int:
         ok_n, err_n = reflect_pending(cfg)
         print(f"reflect: {ok_n} reflected, {err_n} failed")
         return 0 if err_n == 0 else 1
+    if args.ledger_cmd == "proposals":
+        folded = fold_ledger(read_records(lpath))
+        items = [p for p in folded["proposals"] if args.all or p.get("status") == "proposed"]
+        for p in items:
+            print(f"  {p['id']}  {p.get('status', ''):9s}  hits={p.get('hits', 1)}  {p.get('problem_key', '')}  — {p.get('title', '')}")
+        if not items:
+            print("(no proposals)")
+        return 0
+    if args.ledger_cmd == "promote":
+        t = promote_proposal(cfg, args.id, ready=bool(args.ready))
+        print(f"{args.id}: promoted to {t.id} ({'ready' if args.ready else 'draft'}): {t.path}")
+        return 0
+    if args.ledger_cmd == "dismiss":
+        set_proposal_status(lpath, args.id, "dismissed", reason=args.reason or "")
+        print(f"{args.id}: dismissed")
+        return 0
     return 1
 
 
@@ -402,6 +432,17 @@ def build_parser() -> argparse.ArgumentParser:
     pli.add_argument("--reason", required=True)
     pli.set_defaults(func=cmd_ledger)
     lsub.add_parser("reflect").set_defaults(func=cmd_ledger)
+    plp = lsub.add_parser("proposals")
+    plp.add_argument("--all", action="store_true")
+    plp.set_defaults(func=cmd_ledger)
+    plpr = lsub.add_parser("promote")
+    plpr.add_argument("id")
+    plpr.add_argument("--ready", action="store_true")
+    plpr.set_defaults(func=cmd_ledger)
+    pld = lsub.add_parser("dismiss")
+    pld.add_argument("id")
+    pld.add_argument("--reason", default="")
+    pld.set_defaults(func=cmd_ledger)
 
     sub.add_parser("board", help="Start Mission Control web UI").set_defaults(func=cmd_board)
     return p

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .config import HarnessConfig
 from .git_ops import file_lock
-from .tasks import now_iso
+from .tasks import Task, create_task, load_state, now_iso, save_state
 
 
 def read_records(ledger_path: Path) -> list[dict]:
@@ -34,10 +35,12 @@ def _append_raw(ledger_path: Path, row: dict) -> None:
 
 
 def fold_ledger(records: list[dict]) -> dict:
-    """Fold append-only ledger records into entries, problem groups, and pending reflections."""
+    """Fold append-only ledger records into entries, problems, proposals, and pending reflections."""
     entries: dict[str, dict] = {}
     order: list[str] = []
     dedup_keys: set[str] = set()
+    proposals: dict[str, dict] = {}
+    prop_order: list[str] = []
 
     for rec in records:
         kind = rec.get("kind")
@@ -63,6 +66,23 @@ def fold_ledger(records: list[dict]) -> dict:
             tid = str(rec.get("target_id", ""))
             if tid in entries:
                 entries[tid]["reflection"] = dict(rec)
+        elif kind == "proposal":
+            pid = str(rec.get("id", ""))
+            if pid:
+                p = dict(rec)
+                p.setdefault("status", "proposed")
+                p.setdefault("promoted_task_id", "")
+                p.setdefault("dismiss_reason", "")
+                proposals[pid] = p
+                prop_order.append(pid)
+        elif kind == "proposal_status":
+            pid = str(rec.get("proposal_id", ""))
+            if pid in proposals:
+                proposals[pid]["status"] = str(rec.get("status", proposals[pid]["status"]))
+                if rec.get("task_id"):
+                    proposals[pid]["promoted_task_id"] = str(rec["task_id"])
+                if rec.get("reason"):
+                    proposals[pid]["dismiss_reason"] = str(rec["reason"])
 
     problems: dict[str, dict] = {}
     pending_reflection: list[dict] = []
@@ -99,12 +119,20 @@ def fold_ledger(records: list[dict]) -> dict:
         }
         for k, v in sorted(problems.items())
     }
+    ordered_proposals = []
+    for pid in prop_order:
+        p = proposals[pid]
+        pkey = str(p.get("problem_key", ""))
+        p["hits"] = folded_problems.get(pkey, {}).get("hits", 1)
+        ordered_proposals.append(p)
     return {
         "entries": ordered_entries,
         "entries_by_id": entries,
         "dedup_keys": dedup_keys,
         "problems": folded_problems,
         "pending_reflection": pending_reflection,
+        "proposals": ordered_proposals,
+        "proposals_by_id": proposals,
     }
 
 
@@ -151,6 +179,65 @@ def append_reflection(ledger_path: Path, target_id: str, reflection: dict) -> di
         row = {"kind": "reflection", "target_id": target_id, "at": now_iso(), **reflection}
         _append_raw(ledger_path, row)
         return row
+
+
+def append_proposal(ledger_path: Path, proposal: dict) -> str:
+    """Append a Director-gated proposal under file_lock (dedupes open proposals on same problem_key)."""
+    lock_path = ledger_path.with_suffix(".lock")
+    with file_lock(lock_path):
+        folded = fold_ledger(read_records(ledger_path))
+        pkey = str(proposal.get("problem_key", ""))
+        for existing in folded["proposals"]:
+            if existing.get("problem_key") == pkey and existing.get("status") == "proposed":
+                return str(existing["id"])
+        pid = f"P-{len(folded['proposals']) + 1:04d}"
+        row = {"kind": "proposal", "id": pid, "at": now_iso(), "status": "proposed", **proposal}
+        _append_raw(ledger_path, row)
+        return pid
+
+
+def set_proposal_status(ledger_path: Path, pid: str, status: str, *, task_id: str = "", reason: str = "") -> dict:
+    """Append a per-proposal status transition (promoted | dismissed)."""
+    lock_path = ledger_path.with_suffix(".lock")
+    with file_lock(lock_path):
+        folded = fold_ledger(read_records(ledger_path))
+        if pid not in folded["proposals_by_id"]:
+            raise ValueError(f"Proposal {pid!r} not found.")
+        row = {"kind": "proposal_status", "proposal_id": pid, "status": status, "task_id": task_id, "reason": reason.strip(), "at": now_iso()}
+        _append_raw(ledger_path, row)
+        return row
+
+
+def promote_proposal(cfg: HarnessConfig, pid: str, *, ready: bool = False) -> Task:
+    """Materialize a proposal into tasks/T-NNN.md and record incremented eval_depth in TaskState (C12)."""
+    lpath = cfg.resolved_ledger_path
+    folded = fold_ledger(read_records(lpath))
+    prop = folded["proposals_by_id"].get(pid)
+    if prop is None:
+        raise ValueError(f"Proposal {pid!r} not found.")
+    if prop.get("status") != "proposed":
+        raise ValueError(f"Proposal {pid!r} is already {prop.get('status')!r}.")
+
+    done_items = prop.get("done_when") or ["Resolve the regression or friction noted in the ledger."]
+    done_md = "\n".join(f"- [ ] {item}" for item in done_items)
+    src = f"Ledger proposal `{pid}` (`{prop.get('problem_key', '')}`, source `{prop.get('source_entry_id', '')}`)."
+    body = (
+        f"## Summary\n- {prop.get('rationale') or prop.get('title')}\n\n"
+        f"## Source\n- {src}\n\n"
+        f"## Done when\n{done_md}\n\n"
+        "## Out of scope\n- Keep edits strictly scoped to this follow-up.\n\n"
+        "<details><summary>Agent Context</summary>\n\n"
+        "## Files to read\n- Inspect files touched by the parent task.\n\n"
+        "## Test plan\n- Run configured project checks and inline eval suite.\n\n"
+        "</details>\n"
+    )
+    task = create_task(cfg.tasks_path, str(prop.get("title") or f"Address {prop.get('problem_key')}"), body=body)
+    st = load_state(cfg.state_path, task.id)
+    st.status = "ready" if ready else "draft"
+    st.eval_depth = int(prop.get("eval_depth", 0)) + 1
+    save_state(cfg.state_path, st)
+    set_proposal_status(lpath, pid, "promoted", task_id=task.id)
+    return task
 
 
 def render_summary(folded: dict) -> str:
