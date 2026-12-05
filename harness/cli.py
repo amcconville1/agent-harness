@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
+from .eval_gate import check_eval_protection, eval_task_commit, run_eval
 from .git_ops import GitError, current_branch, revert_commit
+from .ledger import (
+    SHARED_LEDGER_ENV,
+    append_invalidation,
+    fold_ledger,
+    promote_proposal,
+    read_records,
+    render_shared_summary,
+    render_summary,
+    set_proposal_status,
+)
 from .loop import (
     approve_task,
     land_task,
@@ -19,6 +31,7 @@ from .loop import (
     tick_once,
 )
 from .pr_ops import pr_auth_status, pr_available
+from .reflect import reflect_pending
 from .runners import runner_available
 from .tasks import (
     create_task,
@@ -60,6 +73,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name, target in cfg.tiers.items():
         print(f"  - {name:10s} -> {target.runner} / {target.model}")
     print(f"Checks: {len(cfg.checks)} configured (GPU checks {'on' if cfg.gpu_checks_enabled else 'off'})")
+    if cfg.evals:
+        print(f"Evals: {len(cfg.evals)} configured")
+        for spec in cfg.evals:
+            status, unprotected = check_eval_protection(cfg, spec)
+            if status == "protected":
+                print(f"  - {spec.name:12s} protected")
+            elif status == "unprotected":
+                print(f"  - {spec.name:12s} WARNING: unprotected eval script(s): {', '.join(unprotected)}")
+            else:
+                print(f"  - {spec.name:12s} cannot verify (no repo file token matched in command)")
     if cfg.pr_enabled:
         if not pr_available(cfg):
             print(f"PR provider: {cfg.pr_command}: missing")
@@ -106,6 +129,7 @@ def cmd_task(args: argparse.Namespace) -> int:
             depends_on=args.depends_on or [],
             checks=args.check or [],
             human_gate=args.human_gate or "",
+            eval_suite=args.eval or "",
         )
         st = load_state(cfg.state_path, t.id)
         needs_review = args.review or (args.ready and cfg.require_ticket_review and not args.force)
@@ -148,6 +172,13 @@ def cmd_task(args: argparse.Namespace) -> int:
                 print(f"{task.id}: ticket review PASS (marked ready)")
             else:
                 print(f"{task.id}: ticket review PASS")
+            if cfg.ledger_enabled:
+                probs = list(fold_ledger(read_records(cfg.resolved_ledger_path))["problems"].values())
+                if probs:
+                    top = sorted(probs, key=lambda x: (-x["hits"], x["problem_key"]))[:3]
+                    print("Ledger hints (advisory):")
+                    for p in top:
+                        print(f"  - {p['problem_key']} (hits={p['hits']}): {p['title']}")
             return 0
         _print_ticket_findings(task.id, findings)
         return 1
@@ -253,6 +284,85 @@ def cmd_revert(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.project) if args.project else None)
+    if args.task and args.baseline:
+        raise ValueError("--task and --baseline cannot be combined.")
+    if args.task:
+        res = eval_task_commit(cfg, args.task, args.suite, label=args.label or "")
+    else:
+        res = run_eval(
+            cfg,
+            args.suite,
+            save_as_baseline=bool(args.baseline),
+            label=args.label or "",
+        )
+    print(f"eval {res.suite}: {res.verdict} ({res.duration_s}s) — {res.summary}")
+    if res.metrics:
+        pairs = ", ".join(f"{k}={v:g}" for k, v in sorted(res.metrics.items()))
+        print(f"  metrics: {pairs} (n={res.sample_size})")
+    for note in res.notes:
+        print(f"  note: {note}")
+    return res.exit_code
+
+
+def cmd_ledger(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.project) if args.project else None)
+    lpath = cfg.resolved_ledger_path
+    if args.ledger_cmd == "list":
+        folded = fold_ledger(read_records(lpath))
+        entries = folded["entries"]
+        if args.verdict:
+            entries = [e for e in entries if e.get("verdict") == args.verdict]
+        for e in entries:
+            flag = " [INVALID]" if e["invalidated"] else (" [needs-reflect]" if e.get("needs_reflection") and not e.get("reflection") else "")
+            pkey = f" ({e['reflection']['problem_key']})" if e.get("reflection") else ""
+            print(f"  {e['id']}  {e.get('task_id', ''):6s}  {e.get('verdict', ''):12s}{pkey}{flag}")
+        if not entries:
+            print("(no ledger entries)")
+        return 0
+    if args.ledger_cmd == "summary":
+        text = render_summary(fold_ledger(read_records(lpath)))
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+            print(f"Wrote {args.out}")
+        else:
+            print(text, end="")
+        return 0
+    if args.ledger_cmd == "invalidate":
+        append_invalidation(lpath, args.id, args.reason)
+        print(f"{args.id}: invalidated ({args.reason})")
+        return 0
+    if args.ledger_cmd == "reflect":
+        ok_n, err_n = reflect_pending(cfg)
+        print(f"reflect: {ok_n} reflected, {err_n} failed")
+        return 0 if err_n == 0 else 1
+    if args.ledger_cmd == "proposals":
+        folded = fold_ledger(read_records(lpath))
+        items = [p for p in folded["proposals"] if args.all or p.get("status") == "proposed"]
+        for p in items:
+            print(f"  {p['id']}  {p.get('status', ''):9s}  hits={p.get('hits', 1)}  {p.get('problem_key', '')}  — {p.get('title', '')}")
+        if not items:
+            print("(no proposals)")
+        return 0
+    if args.ledger_cmd == "promote":
+        t = promote_proposal(cfg, args.id, ready=bool(args.ready))
+        print(f"{args.id}: promoted to {t.id} ({'ready' if args.ready else 'draft'}): {t.path}")
+        return 0
+    if args.ledger_cmd == "dismiss":
+        set_proposal_status(lpath, args.id, "dismissed", reason=args.reason or "")
+        print(f"{args.id}: dismissed")
+        return 0
+    if args.ledger_cmd == "shared-summary":
+        raw = args.path or os.environ.get(SHARED_LEDGER_ENV, "").strip()
+        if not raw:
+            print(f"error: pass --path or set {SHARED_LEDGER_ENV}", file=sys.stderr)
+            return 1
+        print(render_shared_summary(Path(raw)), end="")
+        return 0
+    return 1
+
+
 def cmd_board(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
     serve_board(cfg)
@@ -285,6 +395,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptn.add_argument("--depends-on", action="append", default=[])
     ptn.add_argument("--check", action="append", default=[])
     ptn.add_argument("--human-gate", default="")
+    ptn.add_argument("--eval", default="", help="Optional [[evals]] suite name or 'none'")
     ptn.add_argument("--ready", action="store_true")
     ptn.add_argument("--review", action="store_true")
     ptn.add_argument("--force", action="store_true")
@@ -318,6 +429,41 @@ def build_parser() -> argparse.ArgumentParser:
     prv = sub.add_parser("revert", help="Revert a merged task commit")
     prv.add_argument("id")
     prv.set_defaults(func=cmd_revert)
+
+    pev = sub.add_parser("eval", help="Run a configured [[evals]] suite")
+    pev.add_argument("--suite", required=True, help="Name of an [[evals]] entry in harness.toml")
+    pev.add_argument("--task", default="", help="Evaluate a merged task (landed_commit vs parent)")
+    pev.add_argument("--baseline", action="store_true", help="Save this run's metrics as the suite baseline")
+    pev.add_argument("--label", default="", help="Optional label logged in eval.end (e.g. model-swap)")
+    pev.set_defaults(func=cmd_eval)
+
+    pl = sub.add_parser("ledger", help="Inspect and manage the improvement ledger")
+    lsub = pl.add_subparsers(dest="ledger_cmd", required=True)
+    pll = lsub.add_parser("list")
+    pll.add_argument("--verdict", default="")
+    pll.set_defaults(func=cmd_ledger)
+    pls = lsub.add_parser("summary")
+    pls.add_argument("--out", default="")
+    pls.set_defaults(func=cmd_ledger)
+    pli = lsub.add_parser("invalidate")
+    pli.add_argument("id")
+    pli.add_argument("--reason", required=True)
+    pli.set_defaults(func=cmd_ledger)
+    lsub.add_parser("reflect").set_defaults(func=cmd_ledger)
+    plp = lsub.add_parser("proposals")
+    plp.add_argument("--all", action="store_true")
+    plp.set_defaults(func=cmd_ledger)
+    plpr = lsub.add_parser("promote")
+    plpr.add_argument("id")
+    plpr.add_argument("--ready", action="store_true")
+    plpr.set_defaults(func=cmd_ledger)
+    pld = lsub.add_parser("dismiss")
+    pld.add_argument("id")
+    pld.add_argument("--reason", default="")
+    pld.set_defaults(func=cmd_ledger)
+    plsh = lsub.add_parser("shared-summary")
+    plsh.add_argument("--path", default="")
+    plsh.set_defaults(func=cmd_ledger)
 
     sub.add_parser("board", help="Start Mission Control web UI").set_defaults(func=cmd_board)
     return p

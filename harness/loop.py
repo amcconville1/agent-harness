@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 
 from .config import CheckSpec, HarnessConfig, TierTarget
+from .eval_gate import maybe_advance_baseline, run_inline_eval
 from .git_ops import (
     GitError,
     changed_files,
@@ -32,6 +33,7 @@ from .git_ops import (
     task_lock_path,
 )
 from .pr_ops import create_pr, mark_pr_ready, merge_pr, update_pr
+from .reflect import record_merged_task_ledger
 from .runners import run_agent, run_process_tree
 from .tasks import (
     Task,
@@ -253,24 +255,31 @@ def _evaluate_human_gate(
     *,
     approved_protected: bool = False,
     pr_url: str = "",
+    eval_verdict: str = "",
+    eval_suite: str = "",
+    eval_summary: str = "",
 ) -> tuple[str, list[str], list[str], str]:
-    """Classify post-review human gate: protected (Tier 3) > visual/manual (Tier 2) > auto-merge (Tier 1)."""
+    """Classify post-review human gate: protected > visual/manual > eval > auto-merge."""
     protected_hits = match_protected(files, cfg.protected)
     visual_hits = match_protected(files, cfg.visual_gate_paths)
     pr_hint = f"Review PR {pr_url} and approve" if pr_url else "Approve"
+    details: list[str] = []
+    reason = ""
     if protected_hits and not approved_protected:
-        note = (
-            f"Touches protected paths ({', '.join(protected_hits)}). "
-            f"{pr_hint} on Mission Control or `harness task approve {task.id}`."
-        )
-        return "protected", protected_hits, visual_hits, note
-    if (visual_hits or task.human_gate) and not approved_protected:
+        reason = "protected"
+        details.append(f"Touches protected paths ({', '.join(protected_hits)}).")
+    elif (visual_hits or task.human_gate) and not approved_protected:
         reason = task.human_gate if task.human_gate in ("visual", "manual") else "visual"
         if visual_hits:
-            detail = f"Touches visual/feel paths ({', '.join(visual_hits)})."
+            details.append(f"Touches visual/feel paths ({', '.join(visual_hits)}).")
         else:
-            detail = f"Marked for {reason} review (`human_gate = {reason}`)."
-        note = f"{detail} {pr_hint} on Mission Control or `harness task approve {task.id}`."
+            details.append(f"Marked for {reason} review (`human_gate = {reason}`).")
+    if cfg.eval_soft_gate_on_regression and eval_verdict in ("regressed", "invalid-eval"):
+        reason = reason or "eval"
+        ev_info = f" ({eval_summary})" if eval_summary else ""
+        details.append(f"Eval `{eval_suite or 'inline'}` {eval_verdict}{ev_info}.")
+    if details:
+        note = f"{' '.join(details)} {pr_hint} on Mission Control or `harness task approve {task.id}`."
         return reason, protected_hits, visual_hits, note
     return "", protected_hits, visual_hits, ""
 
@@ -480,6 +489,7 @@ def _complete_pr_merge(
     check_results: list[CheckResult] | None = None,
     review_history: list[dict] | None = None,
     note_prefix: str = "Merged",
+    approved: bool = False,
 ) -> tuple[bool, str]:
     """Merge an open PR, sync local focus_branch, record landed_commit, log events, and remove worktree."""
     pre_sha = ""
@@ -493,6 +503,8 @@ def _complete_pr_merge(
     synced = sync_focus_branch(cfg.root, cfg.pr_remote, cfg.focus_branch)
     if synced and synced != pre_sha:
         st.landed_commit = synced
+    tip_commit = st.landed_commit or synced or pre_sha
+    maybe_advance_baseline(cfg, st, landed_commit=tip_commit, approved=approved)
     st.status = "done"
     st.gate_reason = ""
     st.protected_paths = []
@@ -500,6 +512,7 @@ def _complete_pr_merge(
     label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
     st.note = f"{note_prefix} {label} onto {cfg.focus_branch}"
     save_state(cfg.state_path, st)
+    record_merged_task_ledger(cfg, st, landed_commit=tip_commit)
     if task is not None:
         _write_pr_summary(cfg, task, st, files or [], check_results or [], review_history or [], protected_hits=[])
     log_event(
@@ -536,6 +549,7 @@ def _complete_local_merge(
     review_history: list[dict] | None = None,
     attempt: int = 1,
     note_prefix: str = "Merged",
+    approved: bool = False,
 ) -> tuple[str, str, list[CheckResult]]:
     """Locked rebase -> post-rebase checks if moved -> fast-forward. Returns ('done'|'recheck_fail'|'error', msg, checks)."""
     final_checks = list(check_results or [])
@@ -577,11 +591,13 @@ def _complete_local_merge(
 
     st.status = "done"
     st.landed_commit = merged.commit
+    maybe_advance_baseline(cfg, st, landed_commit=merged.commit, approved=approved)
     st.gate_reason = ""
     st.protected_paths = []
     st.visual_gate_paths = []
     st.note = f"{note_prefix} {merged.commit[:8]} onto {cfg.focus_branch}"
     save_state(cfg.state_path, st)
+    record_merged_task_ledger(cfg, st, landed_commit=merged.commit)
     if task is not None:
         _write_pr_summary(cfg, task, st, files or [], final_checks, review_history or [], protected_hits=[])
     log_event(cfg.state_path, "task.done", task=st.id, commit=merged.commit)
@@ -602,13 +618,22 @@ def _gate_and_merge(
     approved_protected: bool = False,
     attempt: int = 1,
 ) -> tuple[str, TaskState, str]:
-    """Apply 3-tier human gate and merge via PR or local fast-forward. Returns ('done'|'paused'|'retry_build', st, feedback)."""
+    """Apply inline eval + human gate and merge via PR or local fast-forward. Returns ('done'|'paused'|'retry_build', st, feedback)."""
+    ev = run_inline_eval(cfg, task.id, attempt, wt)
+    if ev is not None:
+        st.eval_suite = ev.suite
+        st.eval_verdict = ev.verdict
+        st.eval_summary = ev.summary
+        save_state(cfg.state_path, st)
     gate_reason, protected_hits, visual_hits, gate_note = _evaluate_human_gate(
         cfg,
         task,
         files,
         approved_protected=approved_protected,
         pr_url=st.pr_url if cfg.pr_enabled else "",
+        eval_verdict=st.eval_verdict,
+        eval_suite=st.eval_suite,
+        eval_summary=st.eval_summary,
     )
     pr_title = f"{task.id}: {task.title}"
 
@@ -726,6 +751,9 @@ def run_task(
         st.gate_reason = ""
         st.protected_paths = []
         st.visual_gate_paths = []
+        st.eval_suite = ""
+        st.eval_verdict = ""
+        st.eval_summary = ""
         st.note = ""
         save_state(cfg.state_path, st)
         log_event(cfg.state_path, "task.start", task=task.id, branch=branch)
@@ -901,6 +929,9 @@ def land_task(
         st.gate_reason = ""
         st.protected_paths = []
         st.visual_gate_paths = []
+        st.eval_suite = ""
+        st.eval_verdict = ""
+        st.eval_summary = ""
         st.note = ""
         save_state(cfg.state_path, st)
         log_event(cfg.state_path, "task.land.start", task=task.id, branch=branch)
@@ -984,7 +1015,7 @@ def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[
         log_event(cfg.state_path, "task.approve_forced", task=tid, gate_reason=st.gate_reason, status=st.status)
 
     if cfg.pr_enabled and st.pr_url:
-        ok, err = _complete_pr_merge(cfg, task, st, wt, files=files, note_prefix="Approved & merged")
+        ok, err = _complete_pr_merge(cfg, task, st, wt, files=files, note_prefix="Approved & merged", approved=True)
         if not ok:
             return False, st, err
         return True, st, ""
@@ -1000,6 +1031,7 @@ def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[
         st.branch,
         files=files,
         note_prefix="Approved & merged",
+        approved=True,
     )
     if outcome != "done":
         return False, st, msg

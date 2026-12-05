@@ -106,14 +106,19 @@ def _ticket_review_prompt(cfg: HarnessConfig, task: Task, rules_text: str = "") 
         "Is `Out of scope` bounded?\n"
         "3. **Test plan**: Are the tests/checks real, accurate to this repo's actual tools/tests, and actionable?\n"
         "4. **Robustness & second-order effects**: What breaks, degrades, leaks, or creates hidden coupling after this lands?\n"
-        "5. **Safety & rules**: Does it respect protected paths, existing decisions, and the project ruleset?\n\n"
-        f"Configured automated checks: {checks}\n"
+        "5. **Safety & rules**: Does it respect protected paths, existing decisions, and the project ruleset?\n"
+        + (
+            "6. **Eval plan**: Is the `## Eval Plan` hypothesis falsifiable and matched to a real eval suite or rationale?\n\n"
+            if cfg.eval_require_eval_plan
+            else "\n"
+        )
+        + f"Configured automated checks: {checks}\n"
         f"Protected paths: {protected}\n"
         f"{rules_block}\n"
         "Only block on real specification flaws (not minor wording preferences). "
         "Output either `VERDICT: PASS` on its own line, or `VERDICT: REVISE` followed by concrete "
         "`[category] description` blockers where category is one of "
-        "`already-exists`, `scope`, `done-when`, `testing`, `robustness`, `safety`, `template`, `other`.\n\n"
+        "`already-exists`, `scope`, `done-when`, `testing`, `robustness`, `safety`, `eval`, `template`, `other`.\n\n"
         f"## Ticket ({task.id})\n"
         f"Title: {task.title}\n"
         f"Brief: {task.brief or '(none)'}\n"
@@ -128,7 +133,11 @@ def review_ticket(cfg: HarnessConfig, task: Task) -> tuple[bool, list[str], str]
     st = load_state(cfg.state_path, task.id)
     digest = task_digest(task)
 
-    template_issues = validate_task_template(task)
+    template_issues = validate_task_template(
+        task,
+        require_eval_plan=cfg.eval_require_eval_plan,
+        valid_eval_suites=tuple(s.name for s in cfg.evals),
+    )
     if template_issues:
         st.ticket_review = "revise"
         st.ticket_digest = digest
@@ -231,7 +240,8 @@ def _ticket_revise_prompt(
         "Do NOT edit any source/code files and do NOT create git commits.\n"
         "Preserve the `+++ ... +++` TOML frontmatter and the two-part Markdown template "
         "(`## Summary`, `## Source`, `## Done when`, `## Out of scope`, and "
-        "`<details><summary>Agent Context</summary>` with `## Files to read`, `## Test plan`, `## Evidence`).\n"
+        "`<details><summary>Agent Context</summary>` with `## Files to read`, `## Test plan`, `## Evidence`"
+        " — and `## Eval Plan` if present).\n"
         "Inspect the codebase if needed so paths, scope, and test commands are accurate.\n\n"
         f"## Review Findings to Fix\n{blockers}\n\n"
         f"## Current Ticket ({task.id})\n{task.body}\n"

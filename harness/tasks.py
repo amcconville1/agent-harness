@@ -26,6 +26,7 @@ class Task:
     depends_on: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
     human_gate: str = ""
+    eval: str = ""
     body: str = ""
     path: Path | None = None
 
@@ -51,6 +52,10 @@ class TaskState:
     ticket_findings: list[str] = field(default_factory=list)
     pr_url: str = ""
     pr_number: str = ""
+    eval_suite: str = ""
+    eval_verdict: str = ""
+    eval_summary: str = ""
+    eval_depth: int = 0
     updated_at: str = ""
 
     def to_dict(self) -> dict:
@@ -74,6 +79,10 @@ class TaskState:
             "ticket_findings": list(self.ticket_findings),
             "pr_url": self.pr_url,
             "pr_number": self.pr_number,
+            "eval_suite": self.eval_suite,
+            "eval_verdict": self.eval_verdict,
+            "eval_summary": self.eval_summary,
+            "eval_depth": self.eval_depth,
             "updated_at": self.updated_at,
         }
 
@@ -99,6 +108,10 @@ class TaskState:
             ticket_findings=list(data.get("ticket_findings", [])),
             pr_url=str(data.get("pr_url", "")),
             pr_number=str(data.get("pr_number", "")),
+            eval_suite=str(data.get("eval_suite", "")),
+            eval_verdict=str(data.get("eval_verdict", "")),
+            eval_summary=str(data.get("eval_summary", "")),
+            eval_depth=int(data.get("eval_depth", 0)),
             updated_at=str(data.get("updated_at", "")),
         )
 
@@ -130,6 +143,7 @@ def parse_task_file(path: Path) -> Task:
         depends_on=[str(d) for d in meta.get("depends_on", [])],
         checks=[str(c) for c in meta.get("checks", [])],
         human_gate=human_gate,
+        eval=str(meta.get("eval", "")).strip(),
         body=body,
         path=path,
     )
@@ -196,6 +210,10 @@ _PLACEHOLDER_LINES = (
     "List key starting files or docs here.",
     "List targeted tests or commands that prove the change works.",
 )
+_EVAL_PLAN_PLACEHOLDERS = (
+    "Expected measurable outcome (quality, cost, latency, turns, or zero-regression).",
+    "Configured eval suite (or `none` with rationale) and pass/regression criteria.",
+)
 _DETAILS_WRAPPER_RE = re.compile(
     r"</?details\b[^>]*>|<summary\b[^>]*>.*?</summary>",
     re.IGNORECASE,
@@ -204,17 +222,17 @@ _DETAILS_WRAPPER_RE = re.compile(
 
 def task_digest(task: Task) -> str:
     """Stable short hash of a task's specification so edits invalidate prior ticket reviews."""
-    payload = json.dumps(
-        {
-            "title": task.title,
-            "brief": task.brief,
-            "depends_on": task.depends_on,
-            "checks": task.checks,
-            "human_gate": task.human_gate,
-            "body": task.body.strip(),
-        },
-        sort_keys=True,
-    )
+    data: dict[str, object] = {
+        "title": task.title,
+        "brief": task.brief,
+        "depends_on": task.depends_on,
+        "checks": task.checks,
+        "human_gate": task.human_gate,
+        "body": task.body.strip(),
+    }
+    if task.eval:
+        data["eval"] = task.eval
+    payload = json.dumps(data, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -237,7 +255,24 @@ def _markdown_sections(body: str) -> dict[str, str]:
     return {k: "\n".join(v).strip() for k, v in sections.items()}
 
 
-def validate_task_template(task: Task) -> list[str]:
+def extract_eval_hypothesis(body: str) -> str:
+    """Extract the Hypothesis line from an optional `## Eval Plan` section."""
+    sec = _markdown_sections(body).get("eval plan", "")
+    if not sec:
+        return ""
+    for line in sec.splitlines():
+        m = re.match(r"^\s*[-*]?\s*(?:\*\*)?hypothesis(?:\*\*)?\s*:\s*(.+)$", line, re.IGNORECASE)
+        if m:
+            return m.group(1).strip()
+    return sec.splitlines()[0].lstrip("-* ").strip()
+
+
+def validate_task_template(
+    task: Task,
+    *,
+    require_eval_plan: bool = False,
+    valid_eval_suites: tuple[str, ...] = (),
+) -> list[str]:
     """Fast deterministic template check run before spending LLM tokens on ticket review."""
     issues: list[str] = []
     if not task.title.strip() or task.title.strip() == task.id:
@@ -253,6 +288,15 @@ def validate_task_template(task: Task) -> list[str]:
     done_text = sections.get("done when", "")
     if done_text and not re.search(r"^\s*[-*]\s+(\[[ xX]\]\s+)?\S", done_text, re.MULTILINE):
         issues.append("[done-when] `## Done when` needs at least one concrete checklist item.")
+    if task.eval and task.eval != "none" and valid_eval_suites and task.eval not in valid_eval_suites:
+        issues.append(f"[eval] Unknown eval suite {task.eval!r} (configured: {', '.join(valid_eval_suites)}).")
+    if require_eval_plan:
+        eval_text = sections.get("eval plan", "")
+        if not eval_text:
+            issues.append("[eval] Missing or empty `## Eval Plan` section (required by [eval].require_eval_plan).")
+        for ph in _EVAL_PLAN_PLACEHOLDERS:
+            if ph in task.body:
+                issues.append(f"[eval] Untouched Eval Plan placeholder: {ph}")
     return issues
 
 
@@ -265,6 +309,7 @@ def create_task(
     depends_on: list[str] | None = None,
     checks: list[str] | None = None,
     human_gate: str = "",
+    eval_suite: str = "",
 ) -> Task:
     tasks_dir.mkdir(parents=True, exist_ok=True)
     tid = next_task_id(tasks_dir)
@@ -273,12 +318,14 @@ def create_task(
     chks = json.dumps(checks or [])
     brief_line = f'brief = {json.dumps(brief)}\n' if brief else ""
     gate_line = f'human_gate = {json.dumps(human_gate.strip().lower())}\n' if human_gate.strip() else ""
+    eval_line = f'eval = {json.dumps(eval_suite.strip())}\n' if eval_suite.strip() else ""
     content = (
         "+++\n"
         f'id = {json.dumps(tid)}\n'
         f'title = {json.dumps(title)}\n'
         f"{brief_line}"
         f"{gate_line}"
+        f"{eval_line}"
         f"depends_on = {deps}\n"
         f"checks = {chks}\n"
         "+++\n\n"
@@ -331,6 +378,9 @@ def render_pr_summary(
         verif_lines.append(f"- Code review: {verdict} after {len(reviews)} round(s){by}.")
     else:
         verif_lines.append("- Code review: not run.")
+    if st.eval_suite or st.eval_verdict:
+        ev_detail = f" — {st.eval_summary}" if st.eval_summary else ""
+        verif_lines.append(f"- Eval (`{st.eval_suite or 'inline'}`): {st.eval_verdict or 'unknown'}{ev_detail}")
 
     notes: list[str] = []
     if prot:
@@ -343,6 +393,14 @@ def render_pr_summary(
             f"- Touches visual/feel paths: {', '.join(f'`{p}`' for p in st.visual_gate_paths)} "
             f"(review visual evidence on Mission Control or `harness task approve {task.id}`)."
         )
+    if st.eval_verdict in ("regressed", "invalid-eval"):
+        ev_detail = f" ({st.eval_summary})" if st.eval_summary else ""
+        notes.append(
+            f"- Eval `{st.eval_suite or 'inline'}` {st.eval_verdict}{ev_detail} "
+            f"(approve via Mission Control or `harness task approve {task.id}`)."
+        )
+    elif st.eval_verdict == "not-comparable":
+        notes.append(f"- Eval `{st.eval_suite or 'inline'}` not comparable ({st.eval_summary or 'baseline not ancestor'}).")
     if st.landed_commit:
         notes.append(
             f"- Merged `{st.landed_commit[:8]}` onto `{focus_branch}`. "

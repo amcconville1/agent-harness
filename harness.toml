@@ -1,0 +1,74 @@
+# Self-dogfooding adapter for agent-harness (keeps core files protected & tracks anti-bloat metrics).
+
+[project]
+name = "agent-harness"
+focus_branch = "main"
+worktree_dir = "../agent-harness-worktrees"
+tasks_dir = "tasks"
+state_dir = ".harness"
+docs = ["AGENTS.md", "README.md"]
+
+[protected]
+paths = [
+    "harness.toml",
+    "AGENTS.md",
+    "tools/self_eval.py",
+    "harness/config.py",
+    "harness/loop.py",
+]
+
+[loop]
+concurrency = 1
+build_max_attempts = 3
+gpu_checks_enabled = false
+
+[review]
+max_rounds = 3
+require_different = true
+require_ticket_review = false
+
+[eval]
+enabled = true
+require_eval_plan = false
+soft_gate_on_regression = true
+
+[ledger]
+enabled = true
+reflect_on_review_rounds = 2
+
+[self_improve]
+mode = "propose"
+max_depth = 1
+
+[board]
+port = 8767
+
+[tiers.build]
+runner = "claude"
+model = "opus"
+
+[tiers.review]
+runner = "claude"
+model = "sonnet"
+
+[tiers.fast]
+runner = "claude"
+model = "haiku"
+
+[[checks]]
+name = "pytest"
+command = "python -m pytest -q"
+timeout_s = 300
+
+[[evals]]
+name = "self-probe"
+inline = true
+command = "python -B tools/self_eval.py"
+timeout_s = 60
+min_samples = 1
+
+[evals.metrics]
+total_py_loc = { direction = "lower", tolerance = 250.0 }
+max_module_loc = { direction = "lower", tolerance = 60.0 }
+config_knob_count = { direction = "lower", tolerance = 4.0 }
+external_deps = { direction = "lower", tolerance = 0.0 }

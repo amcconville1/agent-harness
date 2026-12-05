@@ -40,6 +40,10 @@ checks = []
 ## Evidence
 - Optional: drop visual proof (.webp/.png/.mp4) into `$HARNESS_ARTIFACTS_DIR` via a task check.
 
+## Eval Plan
+- Hypothesis: Expected measurable outcome (quality, cost, latency, turns, or zero-regression).
+- Measure: Configured eval suite (or `none` with rationale) and pass/regression criteria.
+
 </details>
 ````
 
