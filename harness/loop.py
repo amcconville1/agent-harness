@@ -33,6 +33,7 @@ from .git_ops import (
     task_lock_path,
 )
 from .pr_ops import create_pr, mark_pr_ready, merge_pr, update_pr
+from .reflect import record_merged_task_ledger
 from .runners import run_agent, run_process_tree
 from .tasks import (
     Task,
@@ -511,6 +512,7 @@ def _complete_pr_merge(
     label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
     st.note = f"{note_prefix} {label} onto {cfg.focus_branch}"
     save_state(cfg.state_path, st)
+    record_merged_task_ledger(cfg, st, landed_commit=tip_commit)
     if task is not None:
         _write_pr_summary(cfg, task, st, files or [], check_results or [], review_history or [], protected_hits=[])
     log_event(
@@ -595,6 +597,7 @@ def _complete_local_merge(
     st.visual_gate_paths = []
     st.note = f"{note_prefix} {merged.commit[:8]} onto {cfg.focus_branch}"
     save_state(cfg.state_path, st)
+    record_merged_task_ledger(cfg, st, landed_commit=merged.commit)
     if task is not None:
         _write_pr_summary(cfg, task, st, files or [], final_checks, review_history or [], protected_hits=[])
     log_event(cfg.state_path, "task.done", task=st.id, commit=merged.commit)

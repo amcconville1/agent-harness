@@ -91,6 +91,9 @@ class HarnessConfig:
     pr_delete_branch: bool = True
     eval_enabled: bool = False
     eval_soft_gate_on_regression: bool = True
+    ledger_enabled: bool = False
+    ledger_path: str = ""
+    ledger_reflect_on_review_rounds: int = 2
 
     @property
     def tasks_path(self) -> Path:
@@ -107,6 +110,13 @@ class HarnessConfig:
     @property
     def summaries_path(self) -> Path:
         return self.state_path / "summaries"
+
+    @property
+    def resolved_ledger_path(self) -> Path:
+        if not self.ledger_path:
+            return self.state_path / "ledger.jsonl"
+        p = Path(self.ledger_path)
+        return p if p.is_absolute() else (self.root / p).resolve()
 
     @property
     def resolved_worktree_dir(self) -> Path:
@@ -227,6 +237,9 @@ def load_config(root: Path | None = None) -> HarnessConfig:
     eval_cfg = raw.get("eval", {})
     if not isinstance(eval_cfg, dict):
         raise ConfigError("[eval] must be a table")
+    ledger_cfg = raw.get("ledger", {})
+    if not isinstance(ledger_cfg, dict):
+        raise ConfigError("[ledger] must be a table")
 
     review = raw.get("review", {})
     loop = raw.get("loop", {})
@@ -279,6 +292,9 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         pr_delete_branch=bool(pr.get("delete_branch", True)),
         eval_enabled=bool(eval_cfg.get("enabled", False)),
         eval_soft_gate_on_regression=bool(eval_cfg.get("soft_gate_on_regression", True)),
+        ledger_enabled=bool(ledger_cfg.get("enabled", False)),
+        ledger_path=str(ledger_cfg.get("path", "")),
+        ledger_reflect_on_review_rounds=max(1, int(ledger_cfg.get("reflect_on_review_rounds", 2))),
     )
 
 
@@ -348,6 +364,9 @@ timeout_s = 120
 # [eval]
 # enabled = false
 # soft_gate_on_regression = true
+# [ledger]
+# enabled = false
+# reflect_on_review_rounds = 2
 # [[evals]]
 # name = "fast-probe"
 # inline = true

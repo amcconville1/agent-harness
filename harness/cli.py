@@ -10,6 +10,7 @@ from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, STARTER_TOML, load_config
 from .eval_gate import check_eval_protection, run_eval
 from .git_ops import GitError, current_branch, revert_commit
+from .ledger import append_invalidation, fold_ledger, read_records, render_summary
 from .loop import (
     approve_task,
     land_task,
@@ -20,6 +21,7 @@ from .loop import (
     tick_once,
 )
 from .pr_ops import pr_auth_status, pr_available
+from .reflect import reflect_pending
 from .runners import runner_available
 from .tasks import (
     create_task,
@@ -281,6 +283,40 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return res.exit_code
 
 
+def cmd_ledger(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.project) if args.project else None)
+    lpath = cfg.resolved_ledger_path
+    if args.ledger_cmd == "list":
+        folded = fold_ledger(read_records(lpath))
+        entries = folded["entries"]
+        if args.verdict:
+            entries = [e for e in entries if e.get("verdict") == args.verdict]
+        for e in entries:
+            flag = " [INVALID]" if e["invalidated"] else (" [needs-reflect]" if e.get("needs_reflection") and not e.get("reflection") else "")
+            pkey = f" ({e['reflection']['problem_key']})" if e.get("reflection") else ""
+            print(f"  {e['id']}  {e.get('task_id', ''):6s}  {e.get('verdict', ''):12s}{pkey}{flag}")
+        if not entries:
+            print("(no ledger entries)")
+        return 0
+    if args.ledger_cmd == "summary":
+        text = render_summary(fold_ledger(read_records(lpath)))
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+            print(f"Wrote {args.out}")
+        else:
+            print(text, end="")
+        return 0
+    if args.ledger_cmd == "invalidate":
+        append_invalidation(lpath, args.id, args.reason)
+        print(f"{args.id}: invalidated ({args.reason})")
+        return 0
+    if args.ledger_cmd == "reflect":
+        ok_n, err_n = reflect_pending(cfg)
+        print(f"reflect: {ok_n} reflected, {err_n} failed")
+        return 0 if err_n == 0 else 1
+    return 1
+
+
 def cmd_board(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
     serve_board(cfg)
@@ -352,6 +388,20 @@ def build_parser() -> argparse.ArgumentParser:
     pev.add_argument("--baseline", action="store_true", help="Save this run's metrics as the suite baseline")
     pev.add_argument("--label", default="", help="Optional label logged in eval.end (e.g. model-swap)")
     pev.set_defaults(func=cmd_eval)
+
+    pl = sub.add_parser("ledger", help="Inspect and manage the improvement ledger")
+    lsub = pl.add_subparsers(dest="ledger_cmd", required=True)
+    pll = lsub.add_parser("list")
+    pll.add_argument("--verdict", default="")
+    pll.set_defaults(func=cmd_ledger)
+    pls = lsub.add_parser("summary")
+    pls.add_argument("--out", default="")
+    pls.set_defaults(func=cmd_ledger)
+    pli = lsub.add_parser("invalidate")
+    pli.add_argument("id")
+    pli.add_argument("--reason", required=True)
+    pli.set_defaults(func=cmd_ledger)
+    lsub.add_parser("reflect").set_defaults(func=cmd_ledger)
 
     sub.add_parser("board", help="Start Mission Control web UI").set_defaults(func=cmd_board)
     return p
