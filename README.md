@@ -71,6 +71,8 @@ Localhost-only (`127.0.0.1`) web UI with same-origin POST protection:
 | `[runners.*]` / `[tiers.*]` | CLI adapters (`gemini`, `claude`, `codex`, `cursor`, `shell`) mapped to roles |
 | `[[checks]]` | `name`, `command`, `cwd`, `timeout_s`, `gpu`, `continue_on_fail` |
 
+*Runner permission defaults:* Claude write steps default to `--permission-mode auto` (in headless `-p` mode, classifier-blocked actions exit non-zero instead of hanging); read-only steps pass no permission flag. On setups/plans without auto mode, opt out via `[runners.claude]` `args = ["--permission-mode", "bypassPermissions"]`. Explicit `--permission-mode` / `--dangerously-skip-permissions` (Claude) or `--approval-mode` / `--yolo` (Gemini) flags in `args` are always preserved.
+
 ## Repo layout
 
 - `harness/config.py` — `harness.toml` loader, validation, and starter template
