@@ -44,17 +44,28 @@ max_depth = 1
 [board]
 port = 8767
 
+[runners.agy]
+kind = "shell"
+command = "python"
+args = [
+    "-c",
+    '''import pathlib, subprocess, sys; m, ro, pf = sys.argv[1], sys.argv[2] == "true", pathlib.Path(sys.argv[3]); txt = pf.read_text(encoding="utf-8"); mode = ["--mode", "plan"] if ro else ["--dangerously-skip-permissions"]; cmd = ["agy", "--model", m, *mode] + (["--add-dir", str(pf.parent), "-p", "Read and follow every instruction in " + str(pf) + " verbatim."] if len(txt) > 24000 else ["-p", txt]); sys.exit(subprocess.run(cmd).returncode)''',
+    "{model}",
+    "{readonly}",
+    "{prompt_file}",
+]
+
 [tiers.build]
-runner = "claude"
-model = "opus"
+runner = "agy"
+model = "gemini-4-neon-high"
 
 [tiers.review]
-runner = "claude"
-model = "sonnet"
+runner = "agy"
+model = "gemini-4-hydrogen-high"
 
 [tiers.fast]
-runner = "claude"
-model = "haiku"
+runner = "agy"
+model = "gemini-4-carbon-medium"
 
 [[checks]]
 name = "pytest"
