@@ -13,11 +13,11 @@ import urllib.request
 import pytest
 
 from harness.board import make_handler
-from harness.config import ConfigError, RunnerSpec, load_config
+from harness.config import CheckSpec, ConfigError, HarnessConfig, RunnerSpec, load_config
 from harness.git_ops import git, head_sha, match_protected
-from harness.loop import run_task, tick_once
+from harness.loop import _build_prompt, run_task, tick_once
 from harness.runners import build_argv
-from harness.tasks import create_task, is_paused, load_state, save_state, set_paused
+from harness.tasks import Task, create_task, is_paused, load_state, save_state, set_paused
 
 
 def _init_repo(path: Path) -> Path:
@@ -1077,3 +1077,15 @@ def test_task_land_auto_merges_mechanical_and_pauses_visual_worktree(
     assert st2.status == "needs-human"
     assert st2.gate_reason == "visual"
     assert st2.visual_gate_paths == ["assets/pose.scene"]
+
+
+def test_build_prompt_includes_task_check_commands(tmp_path: Path) -> None:
+    cfg = HarnessConfig(root=tmp_path, project_name="demo", checks=(CheckSpec(name="unit", command="run-unit"),))
+    cmds = ["pytest -q tests/a.py", 'python -c "print(1, 2)"']
+    prompt = _build_prompt(cfg, Task(id="T-001", title="Demo", checks=cmds))
+    assert "Automated checks that must pass: unit, task-check-1, task-check-2." in prompt
+    for i, cmd in enumerate(cmds, 1):
+        assert f"task-check-{i}: {cmd}\n" in prompt
+
+    plain = _build_prompt(cfg, Task(id="T-001", title="Demo"))
+    assert "Automated checks that must pass: unit." in plain and "task-check" not in plain

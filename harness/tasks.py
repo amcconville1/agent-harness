@@ -531,3 +531,29 @@ def log_event(state_dir: Path, kind: str, **fields: object) -> None:
     row = {"at": now_iso(), "kind": kind, **fields}
     with (state_dir / "events.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(row) + "\n")
+
+
+def latest_task_verification(events_path: Path, task_id: str) -> tuple[list[dict], list[dict]]:
+    """Rebuild (check steps, review history) for a task's latest run or land from events.jsonl."""
+    passed: list[dict] | None = None
+    last_end: list[dict] = []
+    reviews: list[dict] = []
+    if not events_path.is_file():
+        return [], []
+    for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict) or ev.get("task") != task_id:
+            continue
+        kind = ev.get("kind")
+        if kind in ("task.start", "task.land.start"):
+            passed, last_end, reviews = None, [], []
+        elif kind in ("checks.end", "checks.post_rebase") and ev.get("ok") is True:
+            passed = ev.get("steps") or []
+        elif kind == "checks.end":
+            last_end = ev.get("steps") or []
+        elif kind == "review.end":
+            reviews.append({k: ev.get(k) for k in ("round", "passed", "findings")})
+    return (last_end if passed is None else passed), reviews

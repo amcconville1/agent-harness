@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 
 from .config import CheckSpec, HarnessConfig, TierTarget
-from .eval_gate import maybe_advance_baseline, run_inline_eval
+from .eval_gate import maybe_advance_baseline, rerun_inline_eval_after_rebase, run_inline_eval
 from .git_ops import (
     GitError,
     changed_files,
@@ -39,6 +39,7 @@ from .tasks import (
     Task,
     TaskState,
     is_paused,
+    latest_task_verification,
     list_tasks,
     load_state,
     log_event,
@@ -172,6 +173,7 @@ def _build_prompt(
         "## Guardrails",
         "- Keep changes minimal, simple, and test-first (add/update tests for behavior changes).",
         f"- Automated checks that must pass: {', '.join(enabled_checks) or '(none)'}.",
+        *(f"  - task-check-{i}: {cmd}" for i, cmd in enumerate(task.checks, 1)),
         f"- Protected paths (avoid unless required): {', '.join(cfg.protected) or '(none)'}.",
         "- Commit your green changes on this task branch before exiting (no AI co-author lines).",
     ]
@@ -231,11 +233,13 @@ def _write_pr_summary(
     task: Task,
     st: TaskState,
     files: list[str],
-    check_results: list[CheckResult],
+    check_results: list[CheckResult | dict],
     review_history: list[dict],
     protected_hits: list[str] | None = None,
 ) -> Path:
-    checks = [{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results]
+    checks = [
+        c if isinstance(c, dict) else {"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in check_results
+    ]
     text = render_pr_summary(
         task,
         st,
@@ -486,7 +490,7 @@ def _complete_pr_merge(
     wt: Path,
     *,
     files: list[str] | None = None,
-    check_results: list[CheckResult] | None = None,
+    check_results: list[CheckResult | dict] | None = None,
     review_history: list[dict] | None = None,
     note_prefix: str = "Merged",
     approved: bool = False,
@@ -537,6 +541,10 @@ def _complete_pr_merge(
     return True, ""
 
 
+def _is_primary_checkout_dirty_error(msg: str) -> bool:
+    return msg.startswith("Primary repo ") and "uncommitted tracked changes" in msg
+
+
 def _complete_local_merge(
     cfg: HarnessConfig,
     task: Task | None,
@@ -545,19 +553,22 @@ def _complete_local_merge(
     branch: str,
     *,
     files: list[str] | None = None,
-    check_results: list[CheckResult] | None = None,
+    check_results: list[CheckResult | dict] | None = None,
     review_history: list[dict] | None = None,
     attempt: int = 1,
     note_prefix: str = "Merged",
     approved: bool = False,
-) -> tuple[str, str, list[CheckResult]]:
-    """Locked rebase -> post-rebase checks if moved -> fast-forward. Returns ('done'|'recheck_fail'|'error', msg, checks)."""
+) -> tuple[str, str, list[CheckResult | dict]]:
+    """Locked rebase -> checks and inline eval if moved -> fast-forward.
+
+    Returns ('done'|'recheck_fail'|'checkout'|'eval_gate'|'error', msg, checks).
+    """
     final_checks = list(check_results or [])
     task_checks = task.checks if task is not None else []
     try:
         with merge_lock(cfg.state_path / "merge.lock"):
             if not is_clean(cfg.root, ignore_untracked=True):
-                return "error", f"Primary repo {cfg.root} has uncommitted tracked changes; commit or stash first.", final_checks
+                return "checkout", f"Primary repo {cfg.root} has uncommitted tracked changes; commit or stash first.", final_checks
             rebased_ok, moved, rebased_info = rebase_onto(wt, cfg.focus_branch)
             if not rebased_ok:
                 return "error", rebased_info, final_checks
@@ -582,12 +593,18 @@ def _complete_local_merge(
                     )
                     return "recheck_fail", msg, post_results
                 final_checks = post_results
+                eval_ok, eval_msg = rerun_inline_eval_after_rebase(
+                    cfg, st, wt, attempt=max(1, st.attempts), approved=approved
+                )
+                if not eval_ok:
+                    return "eval_gate", eval_msg, final_checks
             merged = fast_forward(cfg.root, wt, branch, cfg.focus_branch)
     except GitError as exc:
         return "error", str(exc), final_checks
 
     if not merged.ok:
-        return "error", merged.error, final_checks
+        outcome = "checkout" if _is_primary_checkout_dirty_error(merged.error) else "error"
+        return outcome, merged.error, final_checks
 
     st.status = "done"
     st.landed_commit = merged.commit
@@ -712,7 +729,9 @@ def _gate_and_merge(
         return "done", st, ""
     if outcome == "recheck_fail":
         return "retry_build", st, msg
-    if msg.startswith("Primary repo ") and "uncommitted tracked changes" in msg:
+    if outcome == "eval_gate":
+        return "paused", _pause_for_human(cfg, st, msg, reason="eval"), ""
+    if outcome == "checkout":
         note = f"{msg} Then run `harness task approve {task.id}`."
         return "paused", _pause_for_human(cfg, st, note, reason="checkout"), ""
     return "paused", _pause_for_human(cfg, st, msg), ""
@@ -1000,48 +1019,65 @@ def land_task(
 
 def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[bool, TaskState, str]:
     """Approve a paused task and merge via PR or locked rebase/re-check/fast-forward."""
-    st = load_state(cfg.state_path, tid)
-    if st.status != "needs-human" and not force:
-        return False, st, f"Task {tid} is `{st.status}`, not `needs-human` (pass --force to override)."
-    if st.gate_reason in ("escalation", "infra") and not force:
-        return (
-            False,
+    with task_lock(cfg.state_path, tid):
+        st = load_state(cfg.state_path, tid)
+        if st.status != "needs-human" and not force:
+            return False, st, f"Task {tid} is `{st.status}`, not `needs-human` (pass --force to override)."
+        if st.gate_reason in ("escalation", "infra") and not force:
+            return (
+                False,
+                st,
+                f"Task {tid} paused for `{st.gate_reason}` (checks/review/infra failure). "
+                "Use Request Changes or re-run, or pass --force to override.",
+            )
+
+        task = next((t for t in list_tasks(cfg.tasks_path) if t.id == tid), None)
+        wt = cfg.resolved_worktree_dir / tid
+        files = changed_files(wt, cfg.focus_branch) if wt.exists() else []
+        if force:
+            log_event(cfg.state_path, "task.approve_forced", task=tid, gate_reason=st.gate_reason, status=st.status)
+
+        checks, review_history = latest_task_verification(cfg.state_path / "events.jsonl", tid)
+        if cfg.pr_enabled and st.pr_url:
+            ok, err = _complete_pr_merge(
+                cfg,
+                task,
+                st,
+                wt,
+                files=files,
+                check_results=checks,
+                review_history=review_history,
+                note_prefix="Approved & merged",
+                approved=True,
+            )
+            if not ok:
+                return False, st, err
+            return True, st, ""
+
+        if not st.branch or not wt.exists():
+            return False, st, "No active worktree to approve/merge."
+
+        outcome, msg, _checks = _complete_local_merge(
+            cfg,
+            task,
             st,
-            f"Task {tid} paused for `{st.gate_reason}` (checks/review/infra failure). "
-            "Use Request Changes or re-run, or pass --force to override.",
+            wt,
+            st.branch,
+            files=files,
+            check_results=checks,
+            review_history=review_history,
+            attempt=max(1, st.attempts),
+            note_prefix="Approved & merged",
+            approved=st.gate_reason != "checkout",  # a clean checkout is not an eval approval
         )
-
-    task = next((t for t in list_tasks(cfg.tasks_path) if t.id == tid), None)
-    wt = cfg.resolved_worktree_dir / tid
-    files = changed_files(wt, cfg.focus_branch) if wt.exists() else []
-    if force:
-        log_event(cfg.state_path, "task.approve_forced", task=tid, gate_reason=st.gate_reason, status=st.status)
-
-    if cfg.pr_enabled and st.pr_url:
-        ok, err = _complete_pr_merge(cfg, task, st, wt, files=files, note_prefix="Approved & merged", approved=True)
-        if not ok:
-            return False, st, err
+        if outcome == "eval_gate":
+            _pause_for_human(cfg, st, msg, reason="eval")
+        elif outcome in ("recheck_fail", "error"):
+            # The branch may already be rebased, so another plain approve would skip the red checks.
+            _pause_for_human(cfg, st, msg[:300], reason="escalation")
+        if outcome != "done":
+            return False, st, msg
         return True, st, ""
-
-    if not st.branch or not wt.exists():
-        return False, st, "No active worktree to approve/merge."
-
-    outcome, msg, _checks = _complete_local_merge(
-        cfg,
-        task,
-        st,
-        wt,
-        st.branch,
-        files=files,
-        note_prefix="Approved & merged",
-        approved=st.gate_reason != "checkout",  # a clean checkout is not an eval approval
-    )
-    if outcome == "recheck_fail" and st.gate_reason == "checkout":
-        # The branch is already rebased, so another plain approve would skip these red checks.
-        _pause_for_human(cfg, st, msg[:300])
-    if outcome != "done":
-        return False, st, msg
-    return True, st, ""
 
 
 def request_changes(cfg: HarnessConfig, tid: str, feedback: str, *, rerun: bool = False) -> TaskState:

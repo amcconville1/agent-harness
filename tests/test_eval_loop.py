@@ -12,8 +12,9 @@ import pytest
 
 from harness.config import ConfigError, HarnessConfig, load_config
 from harness.eval_gate import copy_eval_artifacts, load_baseline, maybe_advance_baseline, run_eval, save_baseline
-from harness.loop import _evaluate_human_gate, approve_task, run_task
-from harness.tasks import Task, TaskState, create_task, load_state, render_pr_summary
+from harness.git_ops import changed_files, ensure_worktree
+from harness.loop import _evaluate_human_gate, _gate_and_merge, approve_task, run_task
+from harness.tasks import Task, TaskState, create_task, load_state, render_pr_summary, save_state
 
 
 def test_config_single_inline_eval_enforced(tmp_path: Path) -> None:
@@ -209,3 +210,60 @@ def test_inline_eval_gate_e2e(tmp_path: Path) -> None:
     base2 = load_baseline(cfg.state_path, "fast-probe")
     assert base2 is not None and base2["metrics"] == {"quality": 7.5} and base2["commit"] == st2_done.landed_commit
     assert load_state(cfg.state_path, t2.id).status == "done"
+
+
+def test_post_rebase_reruns_inline_eval_before_baseline_advance(tmp_path: Path) -> None:
+    cfg = _setup_eval_repo(tmp_path)
+
+    def advance_main(penalty: float) -> str:
+        (cfg.root / "penalty.json").write_text(json.dumps(penalty), encoding="utf-8")
+        _git(cfg.root, "add", "penalty.json")
+        _git(cfg.root, "commit", "-m", f"penalty {penalty}")
+        return _git(cfg.root, "rev-parse", "main")
+
+    # Quality now depends on both the task's score.json and main's penalty.json
+    probe = cfg.root / "scripts" / "probe.py"
+    load = "data = json.loads(Path('score.json').read_text(encoding='utf-8'))\n"
+    src = probe.read_text(encoding="utf-8")
+    assert load in src
+    probe.write_text(src.replace(load, load + "data['quality'] -= json.loads(Path('penalty.json').read_text())\n"), encoding="utf-8")
+    _git(cfg.root, "add", "scripts/probe.py")
+    advance_main(0.0)
+    run_eval(cfg, "fast-probe", save_as_baseline=True)
+    before = load_baseline(cfg.state_path, "fast-probe")
+
+    task = create_task(cfg.tasks_path, "IMPROVE quality")
+    wt, branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
+    (wt / "score.json").write_text(json.dumps({"quality": 9.0}), encoding="utf-8")
+    _git(wt, "commit", "-am", "quality 9")
+    files = changed_files(wt, cfg.focus_branch)
+
+    # approved=False: improved before the rebase, regressed after it -> eval pause, nothing lands
+    tip = advance_main(3.0)
+    st = TaskState(id=task.id, status="running", branch=branch, attempts=1)
+    status, st, feedback = _gate_and_merge(cfg, task, st, wt, branch, files, [], [])
+    assert (status, feedback) == ("paused", "")
+    saved = load_state(cfg.state_path, task.id)
+    assert (saved.status, saved.gate_reason, saved.eval_verdict) == ("needs-human", "eval", "regressed")
+    for part in ("fast-probe", "regressed", "quality 8->6", f"harness task approve {task.id}"):
+        assert part in saved.note
+    assert _git(cfg.root, "rev-parse", "main") == tip
+    assert load_baseline(cfg.state_path, "fast-probe") == before
+
+    # A checkout approval is not an eval approval, so the fresh verdict gates again
+    saved.gate_reason = "checkout"
+    save_state(cfg.state_path, saved)
+    tip = advance_main(3.5)
+    ok, _st, err = approve_task(cfg, task.id)
+    assert ok is False and "quality 8->5.5" in err
+    assert load_state(cfg.state_path, task.id).gate_reason == "eval"
+    assert _git(cfg.root, "rev-parse", "main") == tip
+
+    # approved=True: lands despite the regression and anchors the post-rebase metric
+    advance_main(4.0)
+    ok, done, err = approve_task(cfg, task.id)
+    assert ok is True, err
+    assert done.status == "done" and done.landed_commit == _git(cfg.root, "rev-parse", "main")
+    assert done.eval_verdict == "regressed" and "quality 8->5" in done.eval_summary
+    base = load_baseline(cfg.state_path, "fast-probe")
+    assert base is not None and base["commit"] == done.landed_commit and base["metrics"] == {"quality": 5.0}

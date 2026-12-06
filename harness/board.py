@@ -425,7 +425,11 @@ def make_handler(cfg: HarnessConfig):
                     self._send_json({"ok": True, "rerun": False})
                     return
                 if action == "approve":
-                    ok, st_after, err = approve_task(cfg, tid, force=bool(body.get("force")))
+                    try:
+                        ok, st_after, err = approve_task(cfg, tid, force=bool(body.get("force")))
+                    except GitError as exc:
+                        self._send_json({"error": str(exc)}, status=409)
+                        return
                     if not ok:
                         status_code = 400 if "No active worktree" in err else 409
                         self._send_json({"error": err}, status=status_code)

@@ -307,6 +307,23 @@ def run_inline_eval(cfg: HarnessConfig, task_id: str, attempt: int, wt: Path) ->
     return res
 
 
+def rerun_inline_eval_after_rebase(
+    cfg: HarnessConfig, st: TaskState, wt: Path, *, attempt: int, approved: bool
+) -> tuple[bool, str]:
+    """Refresh st.eval_* on the rebased worktree. Returns (False, msg) when an unapproved verdict must gate."""
+    ev = run_inline_eval(cfg, st.id, attempt, wt)
+    if ev is None:
+        return True, ""
+    st.eval_suite, st.eval_verdict, st.eval_summary = ev.suite, ev.verdict, ev.summary
+    gated = cfg.eval_soft_gate_on_regression and ev.verdict in ("regressed", "invalid-eval", "not-comparable")
+    if approved or not gated:
+        return True, ""
+    return False, (
+        f"Post-rebase eval `{ev.suite}` {ev.verdict} ({ev.summary}). "
+        f"Approve on Mission Control or `harness task approve {st.id}`."
+    )
+
+
 def maybe_advance_baseline(
     cfg: HarnessConfig,
     st: TaskState,

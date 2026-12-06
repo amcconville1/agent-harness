@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -28,11 +29,12 @@ from harness.git_ops import (
     head_sha,
     match_protected,
     sync_focus_branch,
+    task_lock,
     task_lock_path,
 )
 from harness.loop import approve_task, land_task, run_task, tick_once
 from harness.runners import run_process_tree
-from harness.tasks import create_task, list_tasks, load_state, save_state
+from harness.tasks import create_task, latest_task_verification, list_tasks, load_state, log_event, save_state
 
 
 @contextmanager
@@ -200,13 +202,18 @@ command = '{py} -B -c "import app; assert app.VALUE == 2"'
     assert ok2 is False
     assert "Post-rebase check" in err2
 
-    # Fix value -> approve succeeds, records landed_commit and logs task.done
+    # The worktree is already rebased, so a second plain approve must refuse rather than skip the red checks
+    main_before = head_sha(repo)
+    ok3, st3, err3 = approve_task(cfg, task.id)
+    assert ok3 is False and "escalation" in err3
+    assert st3.gate_reason == "escalation" and head_sha(repo) == main_before
+
+    # Fix value -> land re-runs checks, records landed_commit and logs task.done
     (wt / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
     git(wt, "add", "app.py")
     git(wt, "commit", "-m", "fix value")
-    ok3, st3, err3 = approve_task(cfg, task.id)
-    assert ok3 is True, err3
-    assert st3.status == "done"
+    st3 = land_task(cfg, task)
+    assert st3.status == "done", st3.note
     assert st3.landed_commit
     events = [json.loads(l)["kind"] for l in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert "task.done" in events
@@ -308,6 +315,137 @@ def test_checkout_approval_with_red_post_rebase_checks_needs_force(tmp_path: Pat
     ok, st, _err = approve_task(cfg, task.id)
     assert ok is False
     assert (st.status, st.gate_reason) == ("needs-human", "escalation")
+
+
+def test_latest_task_verification_pure(tmp_path: Path) -> None:
+    path = tmp_path / "events.jsonl"
+    assert latest_task_verification(path, "T-001") == ([], [])
+
+    def checks(kind: str, name: str, ok: bool) -> list[dict]:
+        steps = [{"name": name, "ok": ok, "duration_s": 1.0}]
+        log_event(tmp_path, kind, task="T-001", ok=ok, steps=steps)
+        return steps
+
+    def review(round_num: int, passed: bool, findings: list[str]) -> dict:
+        row = {"round": round_num, "passed": passed, "findings": findings}
+        log_event(tmp_path, "review.end", task="T-001", runner="r", **row)
+        return row
+
+    # No boundary yet: every event counts, and with nothing green the latest checks.end wins
+    checks("checks.end", "red-1", False)
+    red = checks("checks.end", "red-2", False)
+    checks("checks.post_rebase", "red-rebase", False)
+    assert latest_task_verification(path, "T-001") == (red, [])
+
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("{not json\n[1, 2]\n\n")
+    log_event(tmp_path, "checks.end", task="T-002", ok=True, steps=[{"name": "other", "ok": True, "duration_s": 1}])
+    assert latest_task_verification(path, "T-001") == (red, [])
+    assert latest_task_verification(path, "T-404") == ([], [])
+
+    # A green attempt supersedes an earlier red one, and a red post-rebase never overwrites it
+    green = checks("checks.end", "green", True)
+    r1 = review(1, False, ["[bug] a.py:1 x"])
+    checks("checks.post_rebase", "red-rebase", False)
+    r2 = review(2, True, [])
+    assert latest_task_verification(path, "T-001") == (green, [r1, r2])
+    rebased = checks("checks.post_rebase", "green-rebase", True)
+    assert latest_task_verification(path, "T-001") == (rebased, [r1, r2])
+
+    for boundary in ("task.start", "task.land.start"):
+        log_event(tmp_path, boundary, task="T-002")
+        assert latest_task_verification(path, "T-001") != ([], [])
+        log_event(tmp_path, boundary, task="T-001")
+        assert latest_task_verification(path, "T-001") == ([], [])
+        steps, rev = checks("checks.end", boundary, True), review(3, True, [])
+        assert latest_task_verification(path, "T-001") == (steps, [rev])
+
+
+def test_approve_preserves_summary_escalates_on_recheck_fail_and_locks(tmp_path: Path) -> None:
+    reviewer = tmp_path / "reviewer.py"
+    reviewer.write_text("print('VERDICT: PASS')\n", encoding="utf-8")
+    py = sys.executable.replace("\\", "/")
+    cfg = _checkout_cfg(
+        tmp_path,
+        f"""
+[protected]
+paths = ["app.py"]
+
+[runners.r]
+kind = "shell"
+command = "{py}"
+args = ["{reviewer.as_posix()}", "{{prompt_file}}"]
+
+[tiers.review]
+runner = "r"
+model = "m2"
+""",
+    )
+
+    def advance_main(name: str, text: str) -> None:
+        (cfg.root / name).write_text(text, encoding="utf-8")
+        git(cfg.root, "add", name)
+        git(cfg.root, "commit", "-m", f"update {name}")
+
+    def paused(title: str):
+        task = create_task(cfg.tasks_path, title)
+        assert run_task(cfg, task).gate_reason == "protected"
+        return task, cfg.state_path / "tasks" / f"{task.id}.json"
+
+    def refused_as_escalation(tid: str, expected: str) -> None:
+        before = head_sha(cfg.root)
+        ok, _st, err = approve_task(cfg, tid)
+        assert ok is False and expected in err
+        assert load_state(cfg.state_path, tid).gate_reason == "escalation"
+        ok, _st, err = approve_task(cfg, tid)
+        assert ok is False and "paused for `escalation`" in err
+        assert head_sha(cfg.root) == before
+
+    broken, _ = paused("Red after rebase")
+    conflict, _ = paused("Conflict")
+    task, state_file = paused("Protected change")
+
+    # A live lock refuses before touching state
+    before = state_file.read_bytes()
+    with task_lock(cfg.state_path, task.id), pytest.raises(GitError, match="lock"):
+        approve_task(cfg, task.id)
+    with _serve(cfg) as (port, _cfg), task_lock(cfg.state_path, task.id):
+        base = f"http://127.0.0.1:{port}"
+        headers = {"Content-Type": "application/json", "Origin": base}
+        req = urllib.request.Request(f"{base}/api/task/{task.id}/approve", data=b"{}", headers=headers)
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        assert exc.value.code == 409
+    assert state_file.read_bytes() == before
+
+    # A dirty primary checkout leaves a `checkout` pause as it was
+    st = load_state(cfg.state_path, task.id)
+    st.gate_reason = "checkout"
+    save_state(cfg.state_path, st)
+    before = state_file.read_bytes()
+    (cfg.root / "AGENTS.md").write_text("# Rules dirty\n", encoding="utf-8")
+    ok, _st, err = approve_task(cfg, task.id)
+    assert ok is False and "uncommitted tracked changes" in err
+    assert state_file.read_bytes() == before
+    git(cfg.root, "checkout", "--", "AGENTS.md")
+
+    # Post-rebase check failure escalates
+    advance_main("AGENTS.md", "RED\n")
+    refused_as_escalation(broken.id, "Post-rebase check")
+    git(cfg.root, "reset", "--hard", "HEAD~1")
+
+    # Rebase conflict escalates
+    advance_main("app.py", "VALUE = 3\n")
+    refused_as_escalation(conflict.id, "Rebase conflict")
+    git(cfg.root, "reset", "--hard", "HEAD~1")
+
+    # focus_branch has not moved: the summary keeps the real check and review rows
+    ok, st, err = approve_task(cfg, task.id)
+    assert ok is True, err
+    assert not [e for e in _events(cfg) if e["kind"] == "checks.post_rebase" and e["task"] == task.id]
+    summary = (cfg.state_path / "summaries" / f"{task.id}.md").read_text(encoding="utf-8")
+    assert "Checks (1/1 passed): `rules-check` PASS" in summary
+    assert "Code review: PASS after 1 round(s)" in summary
 
 
 def test_land_task_dirty_checkout_pauses_as_checkout(tmp_path: Path) -> None:
