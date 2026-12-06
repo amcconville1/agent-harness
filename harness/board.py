@@ -304,11 +304,11 @@ def make_handler(cfg: HarnessConfig):
             self._send_json({"error": "Not found"}, status=404)
 
         def do_POST(self) -> None:  # noqa: N802
+            body = self._read_body()  # before any reply: closing with unread data can reset the connection
             if not self._same_origin_ok():
                 self._send_json({"error": "Cross-origin POST refused"}, status=403)
                 return
             path = urlparse(self.path).path
-            body = self._read_body()
 
             if path == "/api/pause":
                 paused = bool(body.get("paused", True))

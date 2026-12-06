@@ -5,9 +5,12 @@ from __future__ import annotations
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import threading
 import urllib.error
 import urllib.request
+
+import pytest
 
 from harness.board import _cached_ledger_summary, build_overview, make_handler
 from harness.config import HarnessConfig
@@ -89,6 +92,23 @@ def test_board_ledger_endpoints_and_mtime_cache(tmp_path: Path) -> None:
             ov = json.loads(resp.read().decode("utf-8"))
         assert ov["ledger"]["proposals"] == []
         assert ov["ledger"]["entries"][0]["invalidated"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_cross_origin_refusal_reads_body_before_replying(tmp_path: Path) -> None:
+    """Replying with the body unread lets Windows reset the connection and lose the 403."""
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(HarnessConfig(root=tmp_path, project_name="demo")))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(srv.server_address, timeout=0.3) as conn:
+            conn.sendall(b"POST /api/pause HTTP/1.1\r\nHost: x\r\nOrigin: http://evil.example\r\nContent-Length: 2\r\n\r\n")
+            with pytest.raises(socket.timeout):
+                conn.recv(1)
+            conn.settimeout(5)
+            conn.sendall(b"{}")
+            assert b" 403 " in conn.recv(1024)
     finally:
         srv.shutdown()
         srv.server_close()
