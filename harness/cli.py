@@ -9,7 +9,7 @@ import sys
 
 from .board import serve_board
 from .config import ConfigError, DEFAULT_CONFIG_NAME, HarnessConfig, STARTER_TOML, load_config
-from .eval_gate import check_eval_protection, eval_task_commit, find_inline_eval, load_baseline, run_eval
+from .eval_gate import check_eval_protection, eval_task_commit, find_inline_eval, is_ancestor, load_baseline, run_eval
 from .git_ops import GitError, current_branch, git, revert_commit
 from .ledger import (
     SHARED_LEDGER_ENV,
@@ -45,9 +45,27 @@ from .tasks import (
 )
 
 
+def _inline_eval_warnings(cfg: HarnessConfig, *, focus_exists: bool) -> list[str]:
+    """Warn when the inline eval is missing, has no baseline, or has one that left the focus branch."""
+    if not cfg.eval_enabled:
+        return []
+    inline = find_inline_eval(cfg)
+    if inline is None:
+        return ["`[eval].enabled = true` but no `[[evals]]` entry sets `inline = true`."]
+    save_cmd = f"`harness eval --suite {inline.name} --baseline`"
+    base = load_baseline(cfg.state_path, inline.name)
+    if base is None:
+        return [f"Inline eval `{inline.name}` has no baseline yet (commit setup, then run {save_cmd})."]
+    commit = str(base.get("commit", ""))
+    if focus_exists and commit and not is_ancestor(cfg.root, commit, cfg.focus_branch):
+        return [f"Inline eval `{inline.name}` baseline `{commit[:8]}` is not an ancestor of `{cfg.focus_branch}` (run {save_cmd})."]
+    return []
+
+
 def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
     """Return actionable setup warnings shared by `harness init` and `harness doctor`."""
     warnings: list[str] = []
+    focus_exists = False
     try:
         in_git = git(cfg.root, "rev-parse", "--is-inside-work-tree").lower() == "true"
     except (GitError, OSError):
@@ -57,6 +75,7 @@ def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
     else:
         try:
             git(cfg.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{cfg.focus_branch}")
+            focus_exists = True
         except GitError:
             warnings.append(f"Focus branch `{cfg.focus_branch}` does not exist yet (commit first or update [project].focus_branch).")
         root_res, state_res = cfg.root.resolve(), cfg.state_path.resolve()
@@ -81,16 +100,7 @@ def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
             f"[tiers.build] and [tiers.review] both use `{build_t.runner}/{build_t.model}` "
             "while `[review].require_different = true`."
         )
-    if cfg.eval_enabled:
-        inline = find_inline_eval(cfg)
-        if inline is None:
-            warnings.append("`[eval].enabled = true` but no `[[evals]]` entry sets `inline = true`.")
-        elif load_baseline(cfg.state_path, inline.name) is None:
-            warnings.append(
-                f"Inline eval `{inline.name}` has no baseline yet "
-                f"(commit setup, then run `harness eval --suite {inline.name} --baseline`)."
-            )
-    return warnings
+    return warnings + _inline_eval_warnings(cfg, focus_exists=focus_exists)
 
 
 def cmd_init(args: argparse.Namespace) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ import sys
 import pytest
 
 from harness.config import ConfigError, HarnessConfig, load_config
-from harness.eval_gate import copy_eval_artifacts, load_baseline, maybe_advance_baseline, run_eval
+from harness.eval_gate import copy_eval_artifacts, load_baseline, maybe_advance_baseline, run_eval, save_baseline
 from harness.loop import _evaluate_human_gate, approve_task, run_task
 from harness.tasks import Task, TaskState, create_task, load_state, render_pr_summary
 
@@ -37,13 +38,13 @@ def test_unified_human_gate_pure(tmp_path: Path) -> None:
     )
     task = Task(id="T-001", title="Test")
 
-    # Eval-only regression / invalid-eval -> gate_reason == "eval" (E10)
-    for verdict in ("regressed", "invalid-eval"):
+    # Eval-only regression / invalid-eval / not-comparable -> gate_reason == "eval" (E10)
+    for verdict in ("regressed", "invalid-eval", "not-comparable"):
         reason, _, _, note = _evaluate_human_gate(
             cfg, task, ["src/a.py"], eval_verdict=verdict, eval_suite="fast", eval_summary="score dropped"
         )
         assert reason == "eval"
-        assert verdict in note and "fast" in note
+        assert f"Eval `fast` {verdict} (score dropped)." in note
 
     # --approve-protected does NOT skip eval gate (D2)
     reason, _, _, note = _evaluate_human_gate(
@@ -59,15 +60,19 @@ def test_unified_human_gate_pure(tmp_path: Path) -> None:
     assert "Touches protected paths" in note and "Eval `fast` regressed" in note
 
     # Non-gating verdicts pass through cleanly
-    for verdict in ("improved", "neutral", "not-comparable", "skipped", ""):
+    for verdict in ("improved", "neutral", "skipped", ""):
         reason, _, _, _ = _evaluate_human_gate(cfg, task, ["src/a.py"], eval_verdict=verdict, eval_suite="fast")
         assert reason == ""
+    cfg_off = replace(cfg, eval_soft_gate_on_regression=False)
+    assert _evaluate_human_gate(cfg_off, task, ["src/a.py"], eval_verdict="not-comparable")[0] == ""
 
     # PR summary renders eval line and human review note
-    st = TaskState(id="T-001", eval_suite="fast", eval_verdict="regressed", eval_summary="q 8->7")
-    summary = render_pr_summary(task, st)
-    assert "- Eval (`fast`): regressed — q 8->7" in summary
-    assert "Eval `fast` regressed (q 8->7)" in summary
+    for verdict in ("regressed", "not-comparable"):
+        st = TaskState(id="T-001", eval_suite="fast", eval_verdict=verdict, eval_summary="q 8->7")
+        summary = render_pr_summary(task, st)
+        assert f"- Eval (`fast`): {verdict} — q 8->7" in summary
+        assert f"Eval `fast` {verdict} (q 8->7) (approve via Mission Control or `harness task approve T-001`)" in summary
+        assert "not comparable" not in summary
 
 
 def test_maybe_advance_baseline_and_artifact_copy_pure(tmp_path: Path) -> None:
@@ -81,12 +86,15 @@ def test_maybe_advance_baseline_and_artifact_copy_pure(tmp_path: Path) -> None:
     assert not maybe_advance_baseline(cfg, st_neu, landed_commit="aaa111", approved=True)
     assert load_baseline(cfg.state_path, "fast") is None
 
-    # Regressed without approval does not advance; with approval DOES advance using focus-branch tip (E8)
-    st_reg = TaskState(id="T-001", attempts=1, eval_suite="fast", eval_verdict="regressed")
-    assert not maybe_advance_baseline(cfg, st_reg, landed_commit="bbb222", approved=False)
-    assert maybe_advance_baseline(cfg, st_reg, landed_commit="bbb222", approved=True)
-    base = load_baseline(cfg.state_path, "fast")
-    assert base is not None and base["commit"] == "bbb222" and base["metrics"] == {"quality": 9.2}
+    # Regressed / not-comparable advance to the focus-branch tip only with approval (E8)
+    for verdict, tip in (("regressed", "bbb222"), ("not-comparable", "ddd444")):
+        st_gated = TaskState(id="T-001", attempts=1, eval_suite="fast", eval_verdict=verdict)
+        before = load_baseline(cfg.state_path, "fast")
+        assert not maybe_advance_baseline(cfg, st_gated, landed_commit=tip, approved=False)
+        assert load_baseline(cfg.state_path, "fast") == before
+        assert maybe_advance_baseline(cfg, st_gated, landed_commit=tip, approved=True)
+        base = load_baseline(cfg.state_path, "fast")
+        assert base is not None and base["commit"] == tip and base["metrics"] == {"quality": 9.2}
 
     # Improved advances even without human approval
     saved.write_text(json.dumps({"metrics": {"quality": 9.8}}), encoding="utf-8")
@@ -110,7 +118,7 @@ def _git(cwd: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def test_inline_eval_gate_e2e(tmp_path: Path) -> None:
+def _setup_eval_repo(tmp_path: Path) -> HarnessConfig:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
@@ -155,7 +163,29 @@ def test_inline_eval_gate_e2e(tmp_path: Path) -> None:
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "init")
 
-    cfg = load_config(repo)
+    return load_config(repo)
+
+
+def test_not_comparable_pauses_and_approval_reanchors_baseline(tmp_path: Path) -> None:
+    cfg = _setup_eval_repo(tmp_path)
+    save_baseline(cfg.state_path, "fast-probe", "0" * 40, {"quality": 8.0})
+
+    task = create_task(cfg.tasks_path, "IMPROVE quality", body="## Summary\n- IMPROVE\n")
+    st = run_task(cfg, task)
+    assert st.status == "needs-human" and st.gate_reason == "eval" and st.eval_verdict == "not-comparable"
+    entry = "quality 8 -> 9 (+1, tolerance 0.2)"
+    assert entry in load_state(cfg.state_path, task.id).note
+    assert entry in (cfg.state_path / "summaries" / f"{task.id}.md").read_text(encoding="utf-8")
+    assert load_baseline(cfg.state_path, "fast-probe")["commit"] == "0" * 40
+
+    ok, done, err = approve_task(cfg, task.id)
+    assert ok and err == "" and done.status == "done" and done.landed_commit
+    base = load_baseline(cfg.state_path, "fast-probe")
+    assert base is not None and base["commit"] == done.landed_commit and base["metrics"] == {"quality": 9.0}
+
+
+def test_inline_eval_gate_e2e(tmp_path: Path) -> None:
+    cfg = _setup_eval_repo(tmp_path)
     assert run_eval(cfg, "fast-probe", save_as_baseline=True).verdict == "neutral"
 
     # Flow A: improved -> auto-merges, copies suite-prefixed artifact, advances baseline to landed_commit

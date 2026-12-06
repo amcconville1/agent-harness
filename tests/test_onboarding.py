@@ -117,6 +117,41 @@ def test_doctor_clean_when_repo_is_properly_onboarded(
     assert "Setup warnings:" not in out
 
 
+def test_doctor_warns_on_stale_inline_eval_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_git_repo(tmp_path, with_commit=True)
+    toml = (
+        '[project]\nname = "demo"\nfocus_branch = "main"\n[eval]\nenabled = true\n'
+        '[[evals]]\nname = "probe"\ninline = true\ncommand = "python probe.py"\n'
+        '[evals.metrics]\nscore = { direction = "higher", tolerance = 0.0 }\n'
+    )
+    (tmp_path / "harness.toml").write_text(toml, encoding="utf-8")
+    ancestor = _git(tmp_path, "rev-parse", "HEAD")
+    # A commit that was on main until main was reset, as after a squash merge
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "squashed away")
+    stale = _git(tmp_path, "rev-parse", "HEAD")
+    _git(tmp_path, "reset", "-q", "--hard", ancestor)
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "squash merge")
+
+    def doctor(commit: str) -> str:
+        save_baseline(tmp_path / ".harness", "probe", commit, {"score": 1.0})
+        assert cli.main(["--project", str(tmp_path), "doctor"]) == 0
+        return capsys.readouterr().out
+
+    out = doctor(stale)
+    assert out.count("is not an ancestor of `main`") == 1
+    assert f"Inline eval `probe` baseline `{stale[:8]}`" in out
+    assert "harness eval --suite probe --baseline" in out
+    assert "not an ancestor" not in doctor(ancestor)
+    assert "not an ancestor" not in doctor("")
+
+    # Missing focus branch gets its own warning, not a stale-baseline one
+    (tmp_path / "harness.toml").write_text(toml.replace('"main"', '"trunk"'), encoding="utf-8")
+    out = doctor(stale)
+    assert "Focus branch `trunk` does not exist yet" in out and "not an ancestor" not in out
+
+
 def test_doctor_skips_gitignore_warning_for_external_state_dir(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -138,9 +138,8 @@ def compute_verdict(
         return "neutral", "baseline saved"
     if baseline_metrics is None:
         return "neutral", "no baseline recorded"
-    if not comparable:
-        return "not-comparable", "baseline commit is not an ancestor of HEAD"
 
+    deltas: list[str] = []
     regressed: list[str] = []
     improved: list[str] = []
     for name, mspec in spec.metrics.items():
@@ -150,10 +149,14 @@ def compute_verdict(
         delta, tol = cur - base, mspec.tolerance
         worse = (delta < -tol) if mspec.direction == "higher" else (delta > tol)
         better = (delta > tol) if mspec.direction == "higher" else (delta < -tol)
+        deltas.append(f"{name} {base:g} -> {cur:g} ({delta:+g}, tolerance {tol:g}){' [worse]' if worse else ''}")
         if worse:
             regressed.append(f"{name} {base:g}->{cur:g} ({delta:+g})")
         elif better:
             improved.append(f"{name} {base:g}->{cur:g} ({delta:+g})")
+    if not comparable:
+        stale = "baseline commit is not an ancestor of HEAD"
+        return "not-comparable", f"{stale}: {'; '.join(deltas)}" if deltas else stale
     if regressed:
         return "regressed", "; ".join(regressed)
     if improved:
@@ -311,10 +314,10 @@ def maybe_advance_baseline(
     landed_commit: str,
     approved: bool = False,
 ) -> bool:
-    """Advance the suite baseline on merge for `improved`, or `regressed` with human approval (E8)."""
+    """Advance the suite baseline on merge for `improved`, or `regressed`/`not-comparable` with human approval (E8)."""
     if not st.eval_suite or not landed_commit:
         return False
-    should_advance = st.eval_verdict == "improved" or (st.eval_verdict == "regressed" and approved)
+    should_advance = st.eval_verdict == "improved" or (st.eval_verdict in ("regressed", "not-comparable") and approved)
     if not should_advance:
         return False
     attempt = max(1, st.attempts)

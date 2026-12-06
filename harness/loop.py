@@ -274,7 +274,7 @@ def _evaluate_human_gate(
             details.append(f"Touches visual/feel paths ({', '.join(visual_hits)}).")
         else:
             details.append(f"Marked for {reason} review (`human_gate = {reason}`).")
-    if cfg.eval_soft_gate_on_regression and eval_verdict in ("regressed", "invalid-eval"):
+    if cfg.eval_soft_gate_on_regression and eval_verdict in ("regressed", "invalid-eval", "not-comparable"):
         reason = reason or "eval"
         ev_info = f" ({eval_summary})" if eval_summary else ""
         details.append(f"Eval `{eval_suite or 'inline'}` {eval_verdict}{ev_info}.")

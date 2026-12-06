@@ -113,6 +113,30 @@ def test_compute_verdict_pure() -> None:
     assert compute_verdict({"quality": 8.0, "turns": 99.0}, spec, {"quality": 8.0})[0] == "neutral"
 
 
+def test_not_comparable_summary_lists_metric_deltas() -> None:
+    prefix = "baseline commit is not an ancestor of HEAD"
+    spec = _spec(metrics={
+        "total_py_loc": MetricSpec(direction="lower", tolerance=250),
+        "quality": MetricSpec(direction="higher", tolerance=0.2),
+    })
+
+    def summary(loc: float, quality: float, base: dict[str, float]) -> str:
+        verdict, text = compute_verdict({"total_py_loc": loc, "quality": quality}, spec, base, comparable=False)
+        assert verdict == "not-comparable"
+        return text
+
+    # A metric absent from the baseline is skipped
+    assert summary(5152, 8, {"total_py_loc": 5062}) == f"{prefix}: total_py_loc 5062 -> 5152 (+90, tolerance 250)"
+    assert summary(5400, 8, {"total_py_loc": 5062}) == f"{prefix}: total_py_loc 5062 -> 5400 (+338, tolerance 250) [worse]"
+    # `[worse]` follows each metric's direction; a large improvement is not marked
+    assert summary(4000, 7.5, {"total_py_loc": 5062, "quality": 8}) == (
+        f"{prefix}: total_py_loc 5062 -> 4000 (-1062, tolerance 250); quality 8 -> 7.5 (-0.5, tolerance 0.2) [worse]"
+    )
+    # No configured metric in the baseline -> plain prefix
+    assert summary(5152, 8, {"other": 1.0}) == prefix
+    assert summary(5152, 8, {}) == prefix
+
+
 def test_check_eval_protection(tmp_path: Path) -> None:
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "probe.py").write_text("print(1)\n", encoding="utf-8")

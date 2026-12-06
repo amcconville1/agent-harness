@@ -300,6 +300,7 @@ def test_index_html_includes_ticket_review_findings_and_collapsible_summary(tmp_
     # 3-tier gate badges + Request Changes feedback loop UI
     assert "function gateBadgeHtml" in html
     assert "Visual / Feel" in html
+    assert 'eval: "Eval"' in html and ".pill.gate-eval {" in html
     assert "Visual / Feel Gate Paths" in html
     assert "Request Changes" in html
     assert 'id="rcFeedback"' in html

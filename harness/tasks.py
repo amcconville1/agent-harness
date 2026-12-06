@@ -393,14 +393,12 @@ def render_pr_summary(
             f"- Touches visual/feel paths: {', '.join(f'`{p}`' for p in st.visual_gate_paths)} "
             f"(review visual evidence on Mission Control or `harness task approve {task.id}`)."
         )
-    if st.eval_verdict in ("regressed", "invalid-eval"):
+    if st.eval_verdict in ("regressed", "invalid-eval", "not-comparable"):
         ev_detail = f" ({st.eval_summary})" if st.eval_summary else ""
         notes.append(
             f"- Eval `{st.eval_suite or 'inline'}` {st.eval_verdict}{ev_detail} "
             f"(approve via Mission Control or `harness task approve {task.id}`)."
         )
-    elif st.eval_verdict == "not-comparable":
-        notes.append(f"- Eval `{st.eval_suite or 'inline'}` not comparable ({st.eval_summary or 'baseline not ancestor'}).")
     if st.landed_commit:
         notes.append(
             f"- Merged `{st.landed_commit[:8]}` onto `{focus_branch}`. "
