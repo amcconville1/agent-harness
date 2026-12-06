@@ -63,6 +63,7 @@
   .pill.gate-visual { background: color-mix(in srgb, var(--purple) 22%, transparent); color: var(--purple); }
   .pill.gate-protected { background: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--warn); }
   .pill.gate-eval { background: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--warn); }
+  .pill.gate-checkout { background: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--warn); }
   .pill.gate-escalation { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
   .pill.gate-manual { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
   .rc-card { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--panel2); }
@@ -341,7 +342,7 @@ function gateBadgeHtml(t) {
   const raw = String(t.gate_reason || "").toLowerCase();
   const reason = raw || (t.protected_paths?.length ? "protected" : (t.visual_gate_paths?.length || t.human_gate ? "visual" : ""));
   if (!reason) return "";
-  const labels = { visual: "Visual / Feel", protected: "Protected", escalation: "Escalation", infra: "Infra", manual: "Manual", eval: "Eval" };
+  const labels = { visual: "Visual / Feel", protected: "Protected", escalation: "Escalation", infra: "Infra", manual: "Manual", eval: "Eval", checkout: "Checkout dirty" };
   const cls = reason === "infra" ? "gate-escalation" : (labels[reason] ? `gate-${reason}` : "gate-manual");
   return `<span class="pill ${cls}">${esc(labels[reason] || reason)}</span>`;
 }

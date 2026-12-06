@@ -17,7 +17,9 @@ import pytest
 from harness import cli
 from harness.board import make_handler
 from harness.config import load_config
+from harness.eval_gate import save_baseline
 from harness.git_ops import (
+    MergeOutcome,
     GitError,
     changed_files,
     ensure_worktree,
@@ -208,6 +210,185 @@ command = '{py} -B -c "import app; assert app.VALUE == 2"'
     assert st3.landed_commit
     events = [json.loads(l)["kind"] for l in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert "task.done" in events
+
+
+def _checkout_cfg(tmp_path: Path, extra: str = ""):
+    """Temp repo whose shell builder sets app.VALUE = 2; AGENTS.md is the tracked file tests dirty."""
+    repo = _init_repo(tmp_path / "repo")
+    builder = tmp_path / "builder.py"
+    builder.write_text(
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "Path('app.py').write_text('VALUE = 2\\n', encoding='utf-8')\n"
+        "subprocess.run(['git', 'commit', '-am', 'feat: 2'], check=True)\n",
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    (repo / "harness.toml").write_text(
+        f"""
+[project]
+name = "demo"
+focus_branch = "main"
+worktree_dir = "../demo-wts"
+
+[pr]
+enabled = false
+
+[runners.b]
+kind = "shell"
+command = "{py}"
+args = ["{builder.as_posix()}", "{{prompt_file}}"]
+
+[tiers.build]
+runner = "b"
+model = "m1"
+
+[[checks]]
+name = "rules-check"
+command = "git grep -q Rules -- AGENTS.md"
+{extra}
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "harness.toml")
+    git(repo, "commit", "-m", "config")
+    return load_config(repo)
+
+
+def _prepared_worktree(cfg, task) -> Path:
+    wt, _branch = ensure_worktree(cfg.root, cfg.resolved_worktree_dir, task.id, cfg.focus_branch)
+    (wt / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    git(wt, "commit", "-am", "feat: 2")
+    return wt
+
+
+def _events(cfg) -> list[dict]:
+    return [json.loads(line) for line in (cfg.state_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_dirty_checkout_refusal_resumes_with_plain_approve(tmp_path: Path) -> None:
+    cfg = _checkout_cfg(tmp_path)
+    task = create_task(cfg.tasks_path, "Dirty checkout")
+    (cfg.root / "AGENTS.md").write_text("# Rules v2\n", encoding="utf-8")
+
+    st = run_task(cfg, task)
+    assert (st.status, st.gate_reason) == ("needs-human", "checkout")
+    assert "uncommitted tracked changes" in st.note
+    assert f"harness task approve {task.id}" in st.note
+    assert (cfg.resolved_worktree_dir / task.id).is_dir()
+    assert git(cfg.root, "branch", "--list", st.branch)
+
+    state_file = cfg.state_path / "tasks" / f"{task.id}.json"
+    before = state_file.read_bytes()
+    ok, _st, err = approve_task(cfg, task.id)
+    assert ok is False
+    assert "uncommitted tracked changes" in err
+    assert state_file.read_bytes() == before
+
+    git(cfg.root, "commit", "-am", "rules v2")
+    ok, st, err = approve_task(cfg, task.id)
+    assert ok is True, err
+    assert st.status == "done"
+    assert st.landed_commit == head_sha(cfg.root)
+    kinds = [e["kind"] for e in _events(cfg)]
+    assert "checks.post_rebase" in kinds and "task.done" in kinds
+
+
+def test_checkout_approval_with_red_post_rebase_checks_needs_force(tmp_path: Path) -> None:
+    cfg = _checkout_cfg(tmp_path)
+    task = create_task(cfg.tasks_path, "Red after rebase")
+    (cfg.root / "AGENTS.md").write_text("RED\n", encoding="utf-8")
+    assert run_task(cfg, task).gate_reason == "checkout"
+    git(cfg.root, "commit", "-am", "break the check")
+
+    ok, _st, err = approve_task(cfg, task.id)
+    assert ok is False and "Post-rebase check" in err
+    # The branch is now rebased, so a second plain approve would not re-run the checks.
+    ok, st, _err = approve_task(cfg, task.id)
+    assert ok is False
+    assert (st.status, st.gate_reason) == ("needs-human", "escalation")
+
+
+def test_land_task_dirty_checkout_pauses_as_checkout(tmp_path: Path) -> None:
+    cfg = _checkout_cfg(tmp_path)
+    task = create_task(cfg.tasks_path, "Land dirty")
+    wt = _prepared_worktree(cfg, task)
+    (cfg.root / "AGENTS.md").write_text("# Rules v2\n", encoding="utf-8")
+    st = land_task(cfg, task)
+    assert (st.status, st.gate_reason) == ("needs-human", "checkout")
+    assert "uncommitted tracked changes" in st.note
+    assert f"harness task approve {task.id}" in st.note
+    assert wt.is_dir()
+    assert git(cfg.root, "branch", "--list", st.branch)
+
+
+def test_rebase_conflict_still_pauses_as_escalation(tmp_path: Path) -> None:
+    cfg = _checkout_cfg(tmp_path)
+    task = create_task(cfg.tasks_path, "Conflict")
+    _prepared_worktree(cfg, task)
+    (cfg.root / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
+    git(cfg.root, "commit", "-am", "conflicting value")
+    st = land_task(cfg, task)
+    assert (st.status, st.gate_reason) == ("needs-human", "escalation")
+    assert "Rebase conflict" in st.note
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        ("Primary repo /x has uncommitted tracked changes; commit or stash first.", "checkout"),
+        ("Worktree has uncommitted tracked changes.", "escalation"),
+    ],
+)
+def test_fast_forward_refusal_reason(tmp_path: Path, monkeypatch, error: str, reason: str) -> None:
+    cfg = _checkout_cfg(tmp_path)
+    task = create_task(cfg.tasks_path, "Late refusal")
+    _prepared_worktree(cfg, task)
+    monkeypatch.setattr("harness.loop.fast_forward", lambda *_a: MergeOutcome(ok=False, error=error))
+    st = land_task(cfg, task)
+    assert (st.status, st.gate_reason) == ("needs-human", reason)
+
+
+def test_checkout_approval_does_not_advance_ungated_regressed_baseline(tmp_path: Path) -> None:
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import json, os\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['HARNESS_EVAL_OUT']).write_text(json.dumps("
+        "{'schema': 1, 'suite': 'probe', 'valid': True, 'sample_size': 1, 'metrics': {'score': 1.0}}))\n",
+        encoding="utf-8",
+    )
+    py = sys.executable.replace("\\", "/")
+    cfg = _checkout_cfg(
+        tmp_path,
+        f"""
+[eval]
+enabled = true
+soft_gate_on_regression = false
+
+[[evals]]
+name = "probe"
+command = "{py} {probe.as_posix()}"
+inline = true
+min_samples = 1
+
+[evals.metrics]
+score = {{ direction = "higher", tolerance = 0.2 }}
+""",
+    )
+    base = save_baseline(cfg.state_path, "probe", head_sha(cfg.root), {"score": 10.0})
+    before = base.read_bytes()
+    task = create_task(cfg.tasks_path, "Ungated regression")
+    (cfg.root / "AGENTS.md").write_text("# Rules v2\n", encoding="utf-8")
+    st = run_task(cfg, task)
+    assert (st.gate_reason, st.eval_verdict) == ("checkout", "regressed")
+
+    git(cfg.root, "commit", "-am", "rules v2")
+    ok, st, err = approve_task(cfg, task.id)
+    assert ok is True, err
+    assert st.status == "done"
+    assert base.read_bytes() == before
 
 
 def test_reviewer_infra_error_retries_once_and_pauses_without_burning_round(tmp_path: Path) -> None:

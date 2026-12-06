@@ -712,6 +712,9 @@ def _gate_and_merge(
         return "done", st, ""
     if outcome == "recheck_fail":
         return "retry_build", st, msg
+    if msg.startswith("Primary repo ") and "uncommitted tracked changes" in msg:
+        note = f"{msg} Then run `harness task approve {task.id}`."
+        return "paused", _pause_for_human(cfg, st, note, reason="checkout"), ""
     return "paused", _pause_for_human(cfg, st, msg), ""
 
 
@@ -1031,8 +1034,11 @@ def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[
         st.branch,
         files=files,
         note_prefix="Approved & merged",
-        approved=True,
+        approved=st.gate_reason != "checkout",  # a clean checkout is not an eval approval
     )
+    if outcome == "recheck_fail" and st.gate_reason == "checkout":
+        # The branch is already rebased, so another plain approve would skip these red checks.
+        _pause_for_human(cfg, st, msg[:300])
     if outcome != "done":
         return False, st, msg
     return True, st, ""
