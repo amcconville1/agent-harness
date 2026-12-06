@@ -49,7 +49,7 @@ kind = "shell"
 command = "python"
 args = [
     "-c",
-    '''import pathlib, subprocess, sys; m, ro, pf = sys.argv[1], sys.argv[2] == "true", pathlib.Path(sys.argv[3]); txt = pf.read_text(encoding="utf-8"); mode = ["--mode", "plan"] if ro else ["--dangerously-skip-permissions"]; cmd = ["agy", "--model", m, *mode] + (["--add-dir", str(pf.parent), "-p", "Read and follow every instruction in " + str(pf) + " verbatim."] if len(txt) > 24000 else ["-p", txt]); sys.exit(subprocess.run(cmd).returncode)''',
+    '''import pathlib, subprocess, sys; m, ro, pf = sys.argv[1], sys.argv[2] == "true", pathlib.Path(sys.argv[3]); txt = pf.read_text(encoding="utf-8"); mode = ["--mode", "plan", "--dangerously-skip-permissions"] if ro else ["--dangerously-skip-permissions"]; cmd = ["agy", "--model", m, *mode] + (["--add-dir", str(pf.parent), "-p", "Read and follow every instruction in " + str(pf) + " verbatim."] if len(txt) > 24000 else ["-p", txt]); sys.exit(subprocess.run(cmd).returncode)''',
     "{model}",
     "{readonly}",
     "{prompt_file}",
