@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from .board import serve_board
+from .cards import render_decision_card, render_inbox
 from .config import ConfigError, DEFAULT_CONFIG_NAME, HarnessConfig, STARTER_TOML, load_config
 from .eval_gate import check_eval_protection, eval_task_commit, find_inline_eval, is_ancestor, load_baseline, run_eval
 from .git_ops import GitError, current_branch, git, revert_commit
@@ -177,6 +178,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _worktree_diff_stat(cfg: HarnessConfig, tid: str) -> str:
+    wt = cfg.resolved_worktree_dir / tid
+    try:
+        return git(wt, "diff", "--shortstat", f"{cfg.focus_branch}...HEAD") if wt.is_dir() else ""
+    except (GitError, OSError):
+        return ""
+
+
+def cmd_inbox(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.project) if args.project else None)
+    tasks = list_tasks(cfg.tasks_path)
+    states = {t.id: load_state(cfg.state_path, t.id) for t in tasks}
+    diffs = {t.id: _worktree_diff_stat(cfg, t.id) for t in tasks if states[t.id].status == "needs-human"}
+    print(render_inbox(tasks, states, state_dir=cfg.state_path, diff_stats=diffs, focus_branch=cfg.focus_branch,
+                       pr_enabled=cfg.pr_enabled, pr_merge_method=cfg.pr_merge_method), end="")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.project) if args.project else None)
     tasks = list_tasks(cfg.tasks_path)
@@ -238,6 +257,17 @@ def cmd_task(args: argparse.Namespace) -> int:
         return 0
     if args.task_cmd == "list":
         return cmd_status(args)
+    if args.task_cmd == "show":
+        tasks = list_tasks(cfg.tasks_path)
+        by_id = {t.id: t for t in tasks}
+        if args.id not in by_id:
+            print(f"Task {args.id} not found in {cfg.tasks_path}")
+            return 1
+        states = {t.id: load_state(cfg.state_path, t.id) for t in tasks}
+        print(render_decision_card(by_id[args.id], states[args.id], state_dir=cfg.state_path, tasks_by_id=by_id,
+                                   states_by_id=states, focus_branch=cfg.focus_branch, pr_enabled=cfg.pr_enabled,
+                                   pr_merge_method=cfg.pr_merge_method, diff_stat=_worktree_diff_stat(cfg, args.id), full=True))
+        return 0
     if args.task_cmd == "review":
         task = _find_task(cfg, args.id)
         if task is None:
@@ -469,6 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ps = sub.add_parser("status", help="Show task queue and status")
     ps.set_defaults(func=cmd_status)
+    sub.add_parser("inbox", help="Show tasks waiting on human decisions").set_defaults(func=cmd_inbox)
 
     pt = sub.add_parser("task", help="Manage tasks")
     tsub = pt.add_subparsers(dest="task_cmd", required=True)
@@ -485,7 +516,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptn.add_argument("--force", action="store_true")
     ptn.set_defaults(func=cmd_task)
     tsub.add_parser("list").set_defaults(func=cmd_task)
-    for name in ("ready", "park", "approve", "review", "land", "request-changes"):
+    for name in ("show", "ready", "park", "approve", "review", "land", "request-changes"):
         sp = tsub.add_parser(name)
         sp.add_argument("id")
         if name in ("ready", "approve"):
