@@ -32,6 +32,7 @@ from .loop import (
 )
 from .pr_ops import pr_auth_status, pr_available
 from .reflect import reflect_pending
+from .routing import load_cooldowns
 from .runners import runner_available
 from .tasks import (
     create_task,
@@ -92,14 +93,17 @@ def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
     if "build" not in cfg.tiers:
         warnings.append("Missing `[tiers.build]` in harness.toml.")
     for tier_name, target in cfg.tiers.items():
-        if not runner_available(cfg.runners[target.runner]):
-            warnings.append(f"Tier `[tiers.{tier_name}]` uses runner `{target.runner}`, which is missing on PATH.")
+        for rname in dict.fromkeys(c.runner for c in target.candidates):
+            if not runner_available(cfg.runners[rname]):
+                warnings.append(f"Tier `[tiers.{tier_name}]` uses runner `{rname}`, which is missing on PATH.")
     build_t, review_t = cfg.tiers.get("build"), cfg.tiers.get("review")
-    if cfg.review_require_different and build_t and review_t and (build_t.runner, build_t.model) == (review_t.runner, review_t.model):
-        warnings.append(
-            f"[tiers.build] and [tiers.review] both use `{build_t.runner}/{build_t.model}` "
-            "while `[review].require_different = true`."
-        )
+    if cfg.review_require_different and build_t and review_t:
+        rev_pairs = {(r.runner, r.model) for r in review_t.candidates}
+        if uncovered := [f"`{b.runner}/{b.model}`" for b in build_t.candidates if rev_pairs == {(b.runner, b.model)}]:
+            warnings.append(
+                f"[tiers.build] candidate(s) {', '.join(uncovered)} have no distinct reviewer in [tiers.review] "
+                "while `[review].require_different = true`."
+            )
     return warnings + _inline_eval_warnings(cfg, focus_exists=focus_exists)
 
 
@@ -140,7 +144,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  - {r.name:10s} ({r.kind:6s}) {r.command}: {status}")
     print("Tiers:")
     for name, target in cfg.tiers.items():
-        print(f"  - {name:10s} -> {target.runner} / {target.model}")
+        fbs = ", ".join(f"{f.runner}/{f.model}" for f in target.fallbacks)
+        extra = f" [{target.strategy}{f'; fallbacks: {fbs}' if fbs else ''}]" if (fbs or target.strategy != "fallback") else ""
+        print(f"  - {name:10s} -> {target.runner} / {target.model}{extra}")
+    if cooldowns := load_cooldowns(cfg.state_path):
+        print("Cooldowns:")
+        for key, until in sorted(cooldowns.items()):
+            print(f"  - {key} until {until.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     print(f"Checks: {len(cfg.checks)} configured (GPU checks {'on' if cfg.gpu_checks_enabled else 'off'})")
     if cfg.evals:
         print(f"Evals: {len(cfg.evals)} configured")

@@ -7,6 +7,7 @@ import re
 
 from .config import HarnessConfig
 from .git_ops import GitError, repo_snapshot
+from .routing import run_tier
 from .runners import RunResult, run_agent
 from .tasks import (
     Task,
@@ -168,29 +169,13 @@ def review_ticket(cfg: HarnessConfig, task: Task) -> tuple[bool, list[str], str]
 
     before = _safe_snapshot(cfg.root)
     prompt = _ticket_review_prompt(cfg, task, rules_text)
-    rev = run_agent(
-        cfg.runners[tier.runner],
-        tier.model,
-        prompt,
-        cfg.root,
-        readonly=True,
-        timeout_s=cfg.agent_timeout_s,
-        extra_env=cfg.loop_env,
-    )
+    rev = run_tier(cfg, tier, prompt, cfg.root, readonly=True, task_id=task.id, invoke=run_agent)
     after = _safe_snapshot(cfg.root)
     save_run_log(
-        cfg.state_path,
-        task.id,
-        "ticket-review",
-        1,
-        runner=rev.runner,
-        model=rev.model,
-        exit_code=rev.exit_code,
-        duration_s=rev.duration_s,
-        cost_usd=rev.cost_usd,
-        prompt=prompt,
-        stdout=rev.stdout,
-        stderr=rev.stderr,
+        cfg.state_path, task.id, "ticket-review", 1,
+        runner=rev.runner, model=rev.model, exit_code=rev.exit_code,
+        duration_s=rev.duration_s, cost_usd=rev.cost_usd,
+        prompt=prompt, stdout=rev.stdout, stderr=rev.stderr,
     )
     record_cost(st, rev)
     out = (rev.stdout or rev.stderr or "").strip()
@@ -274,29 +259,13 @@ def review_and_revise_ticket(
     for revise_round in range(1, cfg.ticket_review_max_rounds + 1):
         before = _safe_snapshot(cfg.root)
         prompt = _ticket_revise_prompt(cfg, current, findings, revise_round)
-        rev_res = run_agent(
-            cfg.runners[reviser_tier.runner],
-            reviser_tier.model,
-            prompt,
-            cfg.root,
-            readonly=False,
-            timeout_s=cfg.agent_timeout_s,
-            extra_env=cfg.loop_env,
-        )
+        rev_res = run_tier(cfg, reviser_tier, prompt, cfg.root, readonly=False, task_id=current.id, invoke=run_agent)
         after = _safe_snapshot(cfg.root)
         save_run_log(
-            cfg.state_path,
-            current.id,
-            "ticket-revise",
-            revise_round,
-            runner=rev_res.runner,
-            model=rev_res.model,
-            exit_code=rev_res.exit_code,
-            duration_s=rev_res.duration_s,
-            cost_usd=rev_res.cost_usd,
-            prompt=prompt,
-            stdout=rev_res.stdout,
-            stderr=rev_res.stderr,
+            cfg.state_path, current.id, "ticket-revise", revise_round,
+            runner=rev_res.runner, model=rev_res.model, exit_code=rev_res.exit_code,
+            duration_s=rev_res.duration_s, cost_usd=rev_res.cost_usd,
+            prompt=prompt, stdout=rev_res.stdout, stderr=rev_res.stderr,
         )
         st = load_state(cfg.state_path, current.id)
         record_cost(st, rev_res)

@@ -24,6 +24,12 @@ class RunnerSpec:
 class TierTarget:
     runner: str
     model: str
+    strategy: str = "fallback"
+    fallbacks: tuple[TierTarget, ...] = ()
+
+    @property
+    def candidates(self) -> tuple[TierTarget, ...]:
+        return tuple(dict.fromkeys(TierTarget(t.runner, t.model) for t in (self, *self.fallbacks)))
 
 
 @dataclass(frozen=True)
@@ -148,6 +154,15 @@ def find_project_root(start: Path | None = None) -> Path:
     raise ConfigError(f"No {DEFAULT_CONFIG_NAME} found from {cur} upward. Run `harness init`.")
 
 
+def _parse_tier_entry(spec: object, runners: dict[str, RunnerSpec], label: str) -> TierTarget:
+    if not isinstance(spec, dict) or not spec.get("runner") or not spec.get("model"):
+        raise ConfigError(f"{label} requires `runner` and `model`")
+    runner_name = str(spec["runner"])
+    if runner_name not in runners:
+        raise ConfigError(f"{label} references unknown runner {runner_name!r}")
+    return TierTarget(runner=runner_name, model=str(spec["model"]))
+
+
 def load_config(root: Path | None = None) -> HarnessConfig:
     project_root = root.resolve() if root else find_project_root()
     cfg_path = project_root / DEFAULT_CONFIG_NAME
@@ -176,12 +191,15 @@ def load_config(root: Path | None = None) -> HarnessConfig:
 
     tiers: dict[str, TierTarget] = {}
     for tier_name, spec in raw.get("tiers", {}).items():
-        if not isinstance(spec, dict) or not spec.get("runner") or not spec.get("model"):
-            raise ConfigError(f"[tiers.{tier_name}] requires `runner` and `model`")
-        runner_name = str(spec["runner"])
-        if runner_name not in runners:
-            raise ConfigError(f"[tiers.{tier_name}] references unknown runner {runner_name!r}")
-        tiers[tier_name] = TierTarget(runner=runner_name, model=str(spec["model"]))
+        base = _parse_tier_entry(spec, runners, f"[tiers.{tier_name}]")
+        strategy = spec.get("strategy", "fallback")
+        if not isinstance(strategy, str) or strategy not in ("fallback", "alternate"):
+            raise ConfigError(f"[tiers.{tier_name}].strategy={strategy!r} not in fallback|alternate")
+        raw_fb = spec.get("fallbacks", [])
+        if not isinstance(raw_fb, list):
+            raise ConfigError(f"[tiers.{tier_name}].fallbacks must be a list of tables")
+        fbs = tuple(_parse_tier_entry(fb, runners, f"[tiers.{tier_name}].fallbacks") for fb in raw_fb)
+        tiers[tier_name] = TierTarget(base.runner, base.model, strategy=strategy, fallbacks=fbs)
 
     checks: list[CheckSpec] = []
     for entry in raw.get("checks", []):

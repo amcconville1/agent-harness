@@ -19,6 +19,7 @@ from .ledger import (
     promote_proposal,
     read_records,
 )
+from .routing import run_tier
 from .runners import run_agent
 from .tasks import TaskState, extract_eval_hypothesis, list_tasks, load_state, log_event, save_run_log
 
@@ -128,16 +129,11 @@ def extract_json_object(text: str) -> dict | None:
     return None
 
 
-def _pick_reflect_tier(cfg: HarnessConfig, builder: str) -> TierTarget:
-    order = [cfg.tiers.get("eval"), cfg.tiers.get("review"), cfg.tiers.get("fast")]
-    candidates = [t for t in order if t is not None]
-    if not candidates:
+def _pick_reflect_tier(cfg: HarnessConfig) -> TierTarget:
+    cands = [c for name in ("eval", "review", "fast") if (t := cfg.tiers.get(name)) for c in t.candidates]
+    if not cands:
         raise ValueError("Missing [tiers.eval], [tiers.review], or [tiers.fast] in harness.toml")
-    if cfg.review_require_different and builder:
-        for t in candidates:
-            if f"{t.runner}:{t.model}" != builder:
-                return t
-    return candidates[0]
+    return TierTarget(cands[0].runner, cands[0].model, fallbacks=tuple(cands[1:]))
 
 
 def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]]) -> str:
@@ -165,22 +161,16 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
     err_count = 0
 
     for entry in pending:
-        builder = str((entry.get("process") or {}).get("builder", ""))
-        tier = _pick_reflect_tier(cfg, builder)
+        b_run, _, b_mod = str((entry.get("process") or {}).get("builder", "")).partition(":")
+        tier = _pick_reflect_tier(cfg)
+        cand_ex = (b_run, b_mod) if (cfg.review_require_different and b_mod) else None
+        exclude = cand_ex if (cand_ex and any((c.runner, c.model) != cand_ex for c in tier.candidates)) else None
         prompt = _reflect_prompt(cfg, entry, keys)
         try:
             before = repo_snapshot(cfg.root)
         except GitError:
             before = None
-        res = run_agent(
-            cfg.runners[tier.runner],
-            tier.model,
-            prompt,
-            cfg.root,
-            readonly=True,
-            timeout_s=cfg.agent_timeout_s,
-            extra_env=cfg.loop_env,
-        )
+        res = run_tier(cfg, tier, prompt, cfg.root, readonly=True, task_id=str(entry.get("task_id", "")), exclude=exclude, invoke=run_agent)
         try:
             after = repo_snapshot(cfg.root)
         except GitError:
@@ -211,10 +201,10 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
                 "title": title,
                 "rationale": str(parsed.get("rationale", "")).strip(),
                 "observed": str(parsed.get("observed", "")).strip(),
-                "model": f"{tier.runner}:{tier.model}",
+                "model": f"{res.runner}:{res.model}",
             },
         )
-        append_shared_reflection(cfg.project_name, problem_key=pkey, model=f"{tier.runner}:{tier.model}")
+        append_shared_reflection(cfg.project_name, problem_key=pkey, model=f"{res.runner}:{res.model}")
         prop = parsed.get("proposal")
         task_id = str(entry.get("task_id", ""))
         parent_depth = load_state(cfg.state_path, task_id).eval_depth if task_id else 0

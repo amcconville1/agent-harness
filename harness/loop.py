@@ -33,6 +33,7 @@ from .git_ops import (
 )
 from .pr_ops import create_pr, mark_pr_ready, merge_pr, update_pr
 from .reflect import record_merged_task_ledger
+from .routing import is_quota_error, run_tier
 from .runners import run_agent, run_process_tree
 from .tasks import (
     Task,
@@ -361,8 +362,9 @@ def _run_code_review(
 ) -> tuple[str, list[str], str]:
     """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output)."""
     st.status = "review"
-    st.reviewed_by = f"{review_tier.runner}:{review_tier.model}"
     save_state(cfg.state_path, st)
+    b_run, _, b_mod = st.executed_by.partition(":")
+    exclude = (b_run, b_mod) if (cfg.review_require_different and b_mod) else None
 
     checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
     prompt = _review_prompt(
@@ -374,16 +376,11 @@ def _run_code_review(
     )
     for try_idx in range(2):
         before = repo_snapshot(wt)
-        rev = run_agent(
-            cfg.runners[review_tier.runner],
-            review_tier.model,
-            prompt,
-            wt,
-            readonly=True,
-            timeout_s=cfg.agent_timeout_s,
-            extra_env=cfg.loop_env,
-        )
+        rev = run_tier(cfg, review_tier, prompt, wt, readonly=True, task_id=task.id, exclude=exclude, invoke=run_agent)
         after = repo_snapshot(wt)
+        no_cand = not rev.ok and rev.stderr.startswith("No distinct ")
+        if not no_cand:
+            st.reviewed_by = f"{rev.runner}:{rev.model}"
         save_run_log(
             cfg.state_path,
             task.id,
@@ -422,7 +419,7 @@ def _run_code_review(
             )
             return ("pass" if passed else "fix"), findings, out
 
-        if try_idx == 0:
+        if try_idx == 0 and not no_cand:
             continue
         detail = (rev.stderr or rev.stdout or f"exit {rev.exit_code}").strip()[:240]
         log_event(
@@ -768,7 +765,7 @@ def run_task(
         build_tier = _pick_tier(cfg, "build")
         review_tier = cfg.tiers.get("review")
         if review_tier and cfg.review_require_different:
-            if (review_tier.runner, review_tier.model) == (build_tier.runner, build_tier.model):
+            if not any((b.runner, b.model) != (r.runner, r.model) for b in build_tier.candidates for r in review_tier.candidates):
                 raise ValueError("review tier must use a different runner or model than build tier")
 
         if cfg.pr_enabled:
@@ -794,19 +791,11 @@ def run_task(
 
         for attempt in range(1, cfg.build_max_attempts + cfg.review_max_rounds + 1):
             st.attempts = attempt
-            st.executed_by = f"{build_tier.runner}:{build_tier.model}"
             save_state(cfg.state_path, st)
 
             prompt = _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback)
-            res = run_agent(
-                cfg.runners[build_tier.runner],
-                build_tier.model,
-                prompt,
-                wt,
-                readonly=False,
-                timeout_s=cfg.agent_timeout_s,
-                extra_env=cfg.loop_env,
-            )
+            res = run_tier(cfg, build_tier, prompt, wt, readonly=False, task_id=task.id, invoke=run_agent)
+            st.executed_by = f"{res.runner}:{res.model}"
             log_path = save_run_log(
                 cfg.state_path,
                 task.id,
@@ -835,6 +824,9 @@ def run_task(
                 log=log_path.name,
             )
             if not res.ok:
+                if is_quota_error(res):
+                    detail = (res.stderr or res.stdout or f"exit {res.exit_code}").strip()[:240]
+                    return _pause_for_human(cfg, st, f"Build paused (quota/rate limit): {detail}", reason="infra")
                 build_failures += 1
                 feedback = f"Build agent exited {res.exit_code}:\n{(res.stderr or res.stdout)[-2000:]}"
                 if build_failures >= cfg.build_max_attempts:
