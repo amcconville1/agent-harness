@@ -10,8 +10,9 @@ import pytest
 
 from harness import cli
 from harness.config import ConfigError, load_config
-from harness.git_ops import git
-from harness.loop import run_task
+from harness.eval_gate import load_baseline, save_baseline
+from harness.git_ops import git, sync_focus_branch
+from harness.loop import approve_task, run_task
 from harness.tasks import create_task, load_state
 
 
@@ -333,3 +334,151 @@ def test_pr_auto_merge_false_pauses_with_ready_pr(
     assert ["pr", "create"] in calls
     assert ["pr", "ready"] in calls
     assert ["pr", "merge"] not in calls
+
+
+def _on_gh_merge(mock_gh: Path, code: str) -> None:
+    """Run extra code inside the mock `gh` when `pr merge` is called."""
+    marker = 'if args[:2] == ["pr", "create"]:'
+    src = mock_gh.read_text(encoding="utf-8")
+    assert marker in src
+    body = "".join(f"    {line}\n" for line in ["import subprocess", *code.strip().splitlines()])
+    mock_gh.write_text(src.replace(marker, f'if args[:2] == ["pr", "merge"]:\n{body}\n{marker}'), encoding="utf-8")
+
+
+def test_pr_merge_removes_worktree_before_gh_merge_and_restores_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _bare = _init_repo_with_origin(tmp_path)
+    builder, reviewer, mock_gh, _log = _write_mock_scripts(tmp_path)
+    _write_toml(repo, builder, reviewer, mock_gh, pr_auto_merge=False)
+    cfg = load_config(repo)
+    task = create_task(cfg.tasks_path, "Merge with branch deletion")
+    wt = cfg.resolved_worktree_dir / task.id
+    _on_gh_merge(
+        mock_gh,
+        f"""
+if Path({str(wt)!r}).exists():
+    sys.exit("worktree still exists at merge time")
+if os.environ.get("MOCK_GH_MERGE") == "fail":
+    sys.exit("merge blocked by branch rules")
+subprocess.run(["git", "-C", {str(repo)!r}, "branch", "-D", "task/{task.id}"], check=True)
+""",
+    )
+    assert run_task(cfg, task).status == "needs-human"
+    task_sha = git(wt, "rev-parse", "HEAD")
+
+    monkeypatch.setenv("MOCK_GH_MERGE", "fail")
+    ok, st, err = approve_task(cfg, task.id)
+    assert not ok and "merge blocked by branch rules" in err
+    assert st.status == "needs-human"
+    assert git(wt, "rev-parse", "HEAD") == task_sha
+    assert git(wt, "rev-parse", "--abbrev-ref", "HEAD") == f"task/{task.id}"
+
+    monkeypatch.delenv("MOCK_GH_MERGE")
+    ok, st, err = approve_task(cfg, task.id)
+    assert ok, err
+    assert st.status == "done"
+    assert not wt.exists()
+    assert git(repo, "branch", "--list", f"task/{task.id}") == ""
+
+
+def test_pr_sync_dirty_primary_does_not_poison_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, bare = _init_repo_with_origin(tmp_path)
+    builder, reviewer, mock_gh, _log = _write_mock_scripts(tmp_path)
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import json, os\nfrom pathlib import Path\n"
+        "Path(os.environ['HARNESS_EVAL_OUT']).write_text(json.dumps("
+        "{'valid': True, 'sample_size': 1, 'metrics': {'quality': 9.0}}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    _write_toml(repo, builder, reviewer, mock_gh, pr_auto_merge=False)
+    py = sys.executable.replace("\\", "/")
+    with (repo / "harness.toml").open("a", encoding="utf-8") as fh:
+        fh.write(
+            '\n[eval]\nenabled = true\n[[evals]]\nname = "probe"\ninline = true\nmin_samples = 1\n'
+            f'command = "{py} {probe.as_posix()}"\n'
+            '[evals.metrics]\nquality = { direction = "higher", tolerance = 0.2 }\n'
+        )
+    git(repo, "commit", "-am", "chore: add eval")
+    git(repo, "push", "origin", "main")
+    cfg = load_config(repo)
+    save_baseline(cfg.state_path, "probe", git(repo, "rev-parse", "HEAD~1"), {"quality": 8.0})
+    baseline = load_baseline(cfg.state_path, "probe")
+
+    def merge_new_task(title: str):
+        task = create_task(cfg.tasks_path, title)
+        paused = run_task(cfg, task)
+        assert (paused.status, paused.eval_verdict) == ("needs-human", "improved"), paused.note
+        ok, st, err = approve_task(cfg, task.id)
+        assert ok, err
+        return st
+
+    _on_gh_merge(
+        mock_gh,
+        f"""
+tip = subprocess.check_output(["git", "-C", {str(bare)!r}, "for-each-ref", "--sort=-refname",
+                               "--count=1", "--format=%(refname)", "refs/heads/task"], text=True).strip()
+subprocess.run(["git", "-C", {str(bare)!r}, "branch", "-f", "main", tip], check=True)
+""",
+    )
+    pre_sha = git(repo, "rev-parse", "main")
+    (repo / "README.md").write_text("# Local edit\n", encoding="utf-8")
+    st = merge_new_task("Merge while primary is dirty")
+
+    assert st.status == "done"
+    assert git(bare, "rev-parse", "main") != pre_sha
+    assert sync_focus_branch(repo, "origin", "main") == ""
+    assert git(repo, "rev-parse", "main") == pre_sha
+    assert st.landed_commit == ""
+    assert "main not synced" in st.note
+    assert load_baseline(cfg.state_path, "probe") == baseline
+
+    # Once the checkout is clean, the next merge syncs main and anchors the baseline to it.
+    git(repo, "checkout", "--", "README.md")
+    monkeypatch.setenv("MOCK_BUILD_MODE", "protected")
+    st = merge_new_task("Merge while primary is clean")
+    assert st.landed_commit == git(repo, "rev-parse", "main") == git(bare, "rev-parse", "main")
+    assert "not synced" not in st.note
+    assert load_baseline(cfg.state_path, "probe")["commit"] == st.landed_commit
+
+
+def test_pr_approve_rebases_and_verifies_when_remote_moved(tmp_path: Path) -> None:
+    repo, bare = _init_repo_with_origin(tmp_path)
+    builder, reviewer, mock_gh, gh_log = _write_mock_scripts(tmp_path)
+    _write_toml(repo, builder, reviewer, mock_gh, pr_auto_merge=False)
+    cfg = load_config(repo)
+    task = create_task(cfg.tasks_path, "Approve after remote moved")
+    assert run_task(cfg, task).gate_reason == "manual"
+
+    # A teammate lands an `app/` package that shadows app.py: no conflict, but the check goes red.
+    other = tmp_path / "other"
+    git(tmp_path, "clone", str(bare), str(other))
+    git(other, "config", "user.name", "Teammate")
+    git(other, "config", "user.email", "teammate@example.com")
+    (other / "app").mkdir()
+    (other / "app" / "__init__.py").write_text("VALUE = 0\n", encoding="utf-8")
+    git(other, "add", "-A")
+    git(other, "commit", "-m", "feat: shadow app")
+    git(other, "push", "origin", "main")
+
+    ok, st, err = approve_task(cfg, task.id)
+    assert not ok and "Post-rebase check `python-syntax` failed" in err
+    assert (st.status, st.gate_reason) == ("needs-human", "escalation")
+    assert load_state(cfg.state_path, task.id).gate_reason == "escalation"
+    assert (cfg.resolved_worktree_dir / task.id).exists()
+    assert ["pr", "merge"] not in [c["args"][:2] for c in _read_jsonl(gh_log)]
+    assert not approve_task(cfg, task.id)[0]  # plain re-approve stays blocked on escalation
+
+    # After upstream is fixed, a forced approve re-verifies, pushes the rebased branch, and merges.
+    (other / "app" / "__init__.py").write_text("VALUE = 5\n", encoding="utf-8")
+    git(other, "commit", "-am", "fix: app value")
+    git(other, "push", "origin", "main")
+    ok, st, err = approve_task(cfg, task.id, force=True)
+    assert ok, err
+    assert git(bare, "merge-base", "main", f"task/{task.id}") == git(bare, "rev-parse", "main")
+    assert [c["args"][:2] for c in _read_jsonl(gh_log)][-1] == ["pr", "merge"]
+    summary = (cfg.summaries_path / f"{task.id}.md").read_text(encoding="utf-8")
+    assert "Checks (1/1 passed): `python-syntax` PASS" in summary

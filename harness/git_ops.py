@@ -304,7 +304,7 @@ def sync_focus_branch(repo: Path, remote: str, focus_branch: str) -> str:
             if is_clean(repo, ignore_untracked=True):
                 git(repo, "merge", "--ff-only", "FETCH_HEAD")
                 return head_sha(repo)
-            return git(repo, "rev-parse", "FETCH_HEAD")
+            return ""  # dirty checkout: local focus_branch did not move
         git(repo, "fetch", remote, f"{focus_branch}:{focus_branch}")
         return git(repo, "rev-parse", focus_branch)
     except GitError:

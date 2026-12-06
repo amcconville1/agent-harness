@@ -19,7 +19,6 @@ from .git_ops import (
     fast_forward,
     git,
     has_remote,
-    head_sha,
     is_clean,
     is_lock_stale,
     match_protected,
@@ -495,28 +494,37 @@ def _complete_pr_merge(
     note_prefix: str = "Merged",
     approved: bool = False,
 ) -> tuple[bool, str]:
-    """Merge an open PR, sync local focus_branch, record landed_commit, log events, and remove worktree."""
+    """Remove worktree (restored on failure), merge the PR, sync local focus_branch, and record the outcome."""
     pre_sha = ""
     try:
-        pre_sha = head_sha(cfg.root)
+        pre_sha = git(cfg.root, "rev-parse", cfg.focus_branch)
     except GitError:
         pass
+    had_worktree = wt.exists()
+    if had_worktree:  # git refuses to delete a branch that is checked out in a worktree
+        remove_worktree(cfg.root, wt)
     mrg = merge_pr(cfg, st.pr_url)
     if not mrg.ok:
+        if had_worktree:
+            try:
+                ensure_worktree(cfg.root, cfg.resolved_worktree_dir, st.id, cfg.focus_branch)
+            except GitError:
+                pass
         return False, mrg.error
     synced = sync_focus_branch(cfg.root, cfg.pr_remote, cfg.focus_branch)
-    if synced and synced != pre_sha:
-        st.landed_commit = synced
-    tip_commit = st.landed_commit or synced or pre_sha
-    maybe_advance_baseline(cfg, st, landed_commit=tip_commit, approved=approved)
+    st.landed_commit = synced if synced != pre_sha else ""
+    if st.landed_commit:
+        maybe_advance_baseline(cfg, st, landed_commit=st.landed_commit, approved=approved)
     st.status = "done"
     st.gate_reason = ""
     st.protected_paths = []
     st.visual_gate_paths = []
     label = f"PR #{st.pr_number} ({st.pr_url})" if st.pr_number else st.pr_url
     st.note = f"{note_prefix} {label} onto {cfg.focus_branch}"
+    if not synced:
+        st.note += f" (local {cfg.focus_branch} not synced; pull it from {cfg.pr_remote})"
     save_state(cfg.state_path, st)
-    record_merged_task_ledger(cfg, st, landed_commit=tip_commit)
+    record_merged_task_ledger(cfg, st, landed_commit=st.landed_commit)
     if task is not None:
         _write_pr_summary(cfg, task, st, files or [], check_results or [], review_history or [], protected_hits=[])
     log_event(
@@ -536,8 +544,6 @@ def _complete_pr_merge(
         pr_number=st.pr_number,
         commit=st.landed_commit,
     )
-    if wt.exists():
-        remove_worktree(cfg.root, wt)
     return True, ""
 
 
@@ -1039,6 +1045,11 @@ def approve_task(cfg: HarnessConfig, tid: str, *, force: bool = False) -> tuple[
 
         checks, review_history = latest_task_verification(cfg.state_path / "events.jsonl", tid)
         if cfg.pr_enabled and st.pr_url:
+            if task is not None and st.branch and wt.exists():
+                ok, post_res, err = _rebase_and_verify_pr_branch(cfg, task, wt, st.branch, max(1, st.attempts))
+                if not ok:
+                    return False, _pause_for_human(cfg, st, err[:300], reason="escalation"), err
+                checks = post_res or checks
             ok, err = _complete_pr_merge(
                 cfg,
                 task,
