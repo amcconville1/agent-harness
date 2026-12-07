@@ -76,7 +76,7 @@
     box-shadow: var(--shadow); margin-bottom: 28px;
   }
   .hero h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; letter-spacing: -.02em; }
-  .hero p { margin: 0; color: var(--muted); max-width: 820px; font-size: 15.5px; }
+  .hero p { margin: 0; color: var(--muted); max-width: 840px; font-size: 15.5px; }
   .kpis {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
     gap: 12px; margin-top: 20px;
@@ -111,11 +111,13 @@
   .pill.blue { background: color-mix(in srgb, var(--blue) 18%, transparent); color: var(--blue); }
   .pill.amber { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
   .pill.purple { background: color-mix(in srgb, var(--purple) 18%, transparent); color: var(--purple); }
+  .pill.cyan { background: color-mix(in srgb, var(--cyan) 18%, transparent); color: var(--cyan); }
 
   /* Interactive Lifecycle Pipeline */
-  .sim-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .sim-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .sim-controls { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
   .pipeline {
-    display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin: 14px 0 18px;
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 12px 0 12px;
   }
   @media (max-width: 960px) { .pipeline { grid-template-columns: repeat(2, 1fr); } }
   .stage {
@@ -124,24 +126,64 @@
     border-radius: 12px; padding: 12px 10px; cursor: pointer;
     transition: all .2s ease; text-align: center;
   }
+  .stage.is-opt { border-style: dashed; }
   .stage:hover { border-color: var(--blue); transform: translateY(-2px); }
   .stage .ico { font-size: 20px; margin-bottom: 4px; }
   .stage .name { font-weight: 700; font-size: 13px; }
   .stage .file { font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .stage .status-tag {
+    display: inline-block; margin-top: 5px; font-family: ui-monospace, monospace;
+    font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--border);
+  }
   .stage.is-active {
-    border-color: var(--blue);
+    border-color: var(--blue); border-style: solid;
     background: color-mix(in srgb, var(--blue) 16%, var(--surface2));
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 22%, transparent);
   }
-  .stage.is-done { border-color: var(--green); }
+  .stage.is-done { border-color: var(--green); border-style: solid; }
   .stage.is-warn {
-    border-color: var(--amber);
+    border-color: var(--amber); border-style: solid;
     background: color-mix(in srgb, var(--amber) 16%, var(--surface2));
   }
   .stage.is-stop {
-    border-color: var(--red);
+    border-color: var(--red); border-style: solid;
     background: color-mix(in srgb, var(--red) 16%, var(--surface2));
   }
+
+  /* Companion Gate & Optional Memory Loop Strip */
+  .aux-band {
+    display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; margin-bottom: 16px;
+  }
+  @media (max-width: 860px) { .aux-band { grid-template-columns: 1fr; } }
+  .aux-card {
+    background: var(--surface2); border: 1.5px dashed var(--border);
+    border-radius: 12px; padding: 11px 14px; transition: all .2s ease;
+  }
+  .aux-card.is-gate-active {
+    border-style: solid; border-color: var(--amber);
+    background: color-mix(in srgb, var(--amber) 14%, var(--surface2));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+  }
+  .aux-card.is-memory-active {
+    border-style: solid; border-color: var(--purple);
+    background: color-mix(in srgb, var(--purple) 14%, var(--surface2));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--purple) 18%, transparent);
+  }
+  .aux-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .aux-head strong { font-size: 12.5px; letter-spacing: .02em; }
+  .aux-sub { font-size: 12px; color: var(--muted); }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; align-items: center; }
+  .chip {
+    font-family: ui-monospace, monospace; font-size: 11px; font-weight: 600;
+    padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--muted);
+  }
+  .chip.amber { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--border)); }
+  .chip.red { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+  .chip.purple { color: var(--purple); border-color: color-mix(in srgb, var(--purple) 45%, var(--border)); }
+  .chip.blue { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 45%, var(--border)); }
+
   .trace-box {
     background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
     padding: 16px 18px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px;
@@ -150,15 +192,15 @@
   .trace-log {
     font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; line-height: 1.55;
     background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px 14px; max-height: 220px; overflow-y: auto; white-space: pre-wrap;
+    padding: 12px 14px; max-height: 240px; overflow-y: auto; white-space: pre-wrap;
   }
 
   /* Module Explorer */
-  .mod-grid { display: grid; grid-template-columns: 1.1fr 1.2fr; gap: 16px; }
+  .mod-grid { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 16px; align-items: start; }
   @media (max-width: 860px) { .mod-grid { grid-template-columns: 1fr; } }
-  .mod-list { display: grid; gap: 8px; }
+  .mod-list { display: grid; gap: 7px; max-height: 540px; overflow-y: auto; padding-right: 4px; }
   .mod-item {
-    display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    display: flex; align-items: center; gap: 8px; padding: 9px 11px;
     background: var(--surface2); border: 1px solid var(--border); border-radius: 10px;
     cursor: pointer; transition: border-color .15s, background .15s;
   }
@@ -167,8 +209,9 @@
     border-color: var(--blue);
     background: color-mix(in srgb, var(--blue) 14%, var(--surface2));
   }
-  .mod-item code { font-weight: 700; font-size: 13px; color: var(--text); }
-  .mod-item .loc { margin-left: auto; font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); }
+  .mod-item code { font-weight: 700; font-size: 12.5px; color: var(--text); }
+  .mod-item .loc { margin-left: auto; font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .mod-detail { position: sticky; top: 76px; }
   .mod-detail pre {
     background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
     padding: 12px; font-size: 12.5px; overflow-x: auto; margin: 10px 0 0;
@@ -239,33 +282,34 @@
       A thin, vendor-agnostic orchestration harness built on Python 3.11+ stdlib with zero runtime dependencies.
       Any git repository plugs in through <strong>one <code>harness.toml</code> file</strong>, and any CLI coding agent
       (<strong>Gemini</strong>, <strong>Claude</strong>, <strong>Codex</strong>, <strong>Cursor</strong>, or custom shell commands)
-      can review tickets, build in isolated worktrees, draft two-part PR summaries, and cross-review diffs.
+      runs a 6-stage loop: ticket review, isolated worktree builds with tier failover, deterministic checks, cross-model diff review,
+      inline eval &amp; human gates, and an optional post-merge memory ledger.
     </p>
     <div class="kpis">
       <div class="kpi">
         <div class="num" style="color:var(--green)">0 Deps</div>
         <div class="lbl">Runtime dependencies</div>
-        <div class="sub" style="color:var(--muted)">Python 3.11+ stdlib only</div>
+        <div class="sub" style="color:var(--muted)">Python 3.11+ stdlib · 14 modules</div>
       </div>
       <div class="kpi">
-        <div class="num" style="color:var(--blue)">1 File</div>
-        <div class="lbl">Per-project adapter</div>
-        <div class="sub" style="color:var(--muted)">harness.toml in target repo</div>
+        <div class="num" style="color:var(--blue)">6 Stages</div>
+        <div class="lbl">Core task lifecycle</div>
+        <div class="sub" style="color:var(--muted)">+ optional post-merge memory loop</div>
       </div>
       <div class="kpi">
         <div class="num" style="color:var(--purple)">4+ Runners</div>
-        <div class="lbl">Cross-vendor orchestration</div>
-        <div class="sub" style="color:var(--muted)">Gemini · Claude · Codex · Cursor · shell</div>
+        <div class="lbl">Tier pools &amp; failover</div>
+        <div class="sub" style="color:var(--muted)">alternate · cooldowns · cross-review</div>
       </div>
       <div class="kpi">
-        <div class="num" style="color:var(--cyan)">2-Part Docs</div>
-        <div class="lbl">Tickets &amp; PR summaries</div>
-        <div class="sub" style="color:var(--muted)">Human top + collapsible Agent Context</div>
+        <div class="num" style="color:var(--amber)">7 Gates</div>
+        <div class="lbl">Explicit <code>needs-human</code> triage</div>
+        <div class="sub" style="color:var(--muted)">harness inbox · task show · board</div>
       </div>
       <div class="kpi">
-        <div class="num" style="color:var(--amber)">3 Pages</div>
-        <div class="lbl">Mission Control UI</div>
-        <div class="sub" style="color:var(--muted)">PR summary · diff · media lightbox</div>
+        <div class="num" style="color:var(--cyan)">Opt-In Evals</div>
+        <div class="lbl">Deterministic probes &amp; ledger</div>
+        <div class="sub" style="color:var(--muted)">baselines · reflect · proposals</div>
       </div>
     </div>
   </div>
@@ -281,20 +325,20 @@
         <h3 style="margin:0 0 10px; font-size:16px">What Actually Protects Your Repo</h3>
         <div style="display:grid; gap:10px; font-size:13.5px">
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--green) 10%, var(--surface2)); border-left:3px solid var(--green)">
-            <strong>1. Git worktree isolation</strong>
-            <div style="color:var(--muted); margin-top:4px">Every task builds on <code>task/&lt;id&gt;</code> in a separate worktree. Your primary checkout stays clean, and worktrees are removed after merge.</div>
+            <strong>1. Git worktree isolation &amp; crash recovery</strong>
+            <div style="color:var(--muted); margin-top:4px">Every task builds on <code>task/&lt;id&gt;</code> in a separate worktree. <code>harness tick</code> recovers dead worker PID locks cleanly into <code>needs-human</code> (<code>infra</code>).</div>
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--blue) 10%, var(--surface2)); border-left:3px solid var(--blue)">
-            <strong>2. Deterministic checks + post-rebase verification</strong>
-            <div style="color:var(--muted); margin-top:4px">Tests, linters, and custom validators run after every build and again if <code>focus_branch</code> moved during rebase.</div>
+            <strong>2. Deterministic checks, inline evals &amp; post-rebase verify</strong>
+            <div style="color:var(--muted); margin-top:4px"><code>[[checks]]</code> and optional inline <code>[[evals]]</code> run deterministically, and checks re-run if <code>focus_branch</code> moved during rebase.</div>
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--purple) 10%, var(--surface2)); border-left:3px solid var(--purple)">
-            <strong>3. Cross-vendor read-only review (ticket &amp; code)</strong>
-            <div style="color:var(--muted); margin-top:4px">Pre-build ticket review (with optional auto-revise loop up to <code>ticket_max_rounds</code>) catches weak specs early; post-build review uses a different <code>(runner, model)</code> against only the task diff.</div>
+            <strong>3. Dynamic cross-model read-only review (ticket &amp; code)</strong>
+            <div style="color:var(--muted); margin-top:4px">Pre-build ticket review catches weak specs early; post-build review dynamically excludes the actual <code>(runner, model)</code> that built the task and inspects only the diff.</div>
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--amber) 10%, var(--surface2)); border-left:3px solid var(--amber)">
-            <strong>4. Protected-path gate &amp; two-part PR summaries</strong>
-            <div style="color:var(--muted); margin-top:4px">Every reviewed task writes a human-first summary to <code>.harness/summaries/&lt;id&gt;.md</code>. Changes matching <code>[protected].paths</code> pause in <code>needs-human</code> for approval via CLI or Mission Control.</div>
+            <strong>4. Explicit human decision gates &amp; plain-English triage</strong>
+            <div style="color:var(--muted); margin-top:4px">Approvable gates (<code>protected</code>, <code>visual</code>, <code>manual</code>, <code>eval</code>, <code>checkout</code>) and fix-first pauses (<code>escalation</code>, <code>infra</code>) surface in <code>harness inbox</code>, <code>task show</code>, and Mission Control.</div>
           </div>
         </div>
       </div>
@@ -308,15 +352,15 @@
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--red) 10%, var(--surface2)); border-left:3px solid var(--red)">
             <strong>No vendor lock-in</strong>
-            <div style="color:var(--muted); margin-top:4px">Never hardcodes a single model provider or vendor config directory. Swap runners or models anytime in <code>harness.toml</code>.</div>
+            <div style="color:var(--muted); margin-top:4px">Never hardcodes a single model provider or vendor config directory. Swap runners, models, or alternating pools anytime in <code>harness.toml</code>.</div>
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--red) 10%, var(--surface2)); border-left:3px solid var(--red)">
-            <strong>No rigid contract bloat</strong>
-            <div style="color:var(--muted); margin-top:4px">Tickets and PR summaries are plain Markdown with a concise human top and collapsible <code>&lt;details&gt;</code> Agent Context — fast to skim and native to GitHub.</div>
+            <strong>No runaway self-scheduling</strong>
+            <div style="color:var(--muted); margin-top:4px">Automated reflection proposals stop at <code>proposed</code> or <code>draft</code> (bounded by <code>self_improve.max_depth</code>) — nothing enters <code>ready</code> without human approval.</div>
           </div>
           <div style="padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--red) 10%, var(--surface2)); border-left:3px solid var(--red)">
             <strong>No unreviewed auto-merges</strong>
-            <div style="color:var(--muted); margin-top:4px">If review still fails after <code>max_rounds</code>, the task pauses cleanly for a human rather than merging unverified fixes.</div>
+            <div style="color:var(--muted); margin-top:4px">Exhausted review rounds or infra crashes pause as fix-first gates (blocking plain <code>approve</code> without <code>--force</code>) so you fix via <code>request-changes</code> or re-run.</div>
           </div>
         </div>
       </div>
@@ -326,8 +370,8 @@
   <!-- 2. INTERACTIVE LIFECYCLE SIMULATOR -->
   <section id="lifecycle">
     <div class="sec-head">
-      <h2>2. Inside the Loop: Interactive Step-by-Step Simulator</h2>
-      <p>Pick a scenario below and step through how <code>harness run T-001</code> executes it.</p>
+      <h2>2. Inside the Loop: Interactive 6-Stage Simulator</h2>
+      <p>Aligned with <code>README.md</code> &amp; <code>docs/lifecycle.svg</code>. Pick any scenario and step through it.</p>
     </div>
     <div class="card">
       <div class="sim-bar">
@@ -336,28 +380,94 @@
         <button class="btn" data-sim="ticket_revise">Ticket Review → Auto-Revise</button>
         <button class="btn" data-sim="pr_lifecycle">PR Lifecycle (gh Draft → Merge)</button>
         <button class="btn" data-sim="review_fix">Reviewer Finds Bug → Builder Fixes</button>
-        <button class="btn" data-sim="protected">Touches Protected File (Needs You)</button>
+        <button class="btn" data-sim="protected">Protected File (Needs You)</button>
         <button class="btn" data-sim="check_fail">Fast Checks Batch &amp; Retry</button>
-        <span class="spacer"></span>
+        <button class="btn" data-sim="eval_gate">Inline Eval Gate &amp; Re-Anchor</button>
+        <button class="btn" data-sim="request_changes">Request Changes (Gate → Build)</button>
+        <button class="btn" data-sim="tier_failover">Tier Alternating &amp; Quota Failover</button>
+      </div>
+      <div class="sim-controls">
         <button class="btn" id="prevStep">← Prev</button>
         <button class="btn green" id="nextStep">Next Step →</button>
         <button class="btn" id="autoPlay">▶ Play</button>
+        <span class="spacer"></span>
+        <span style="font-size:12px; color:var(--muted)">Tip: click any stage box to jump to that step in the current scenario.</span>
       </div>
 
       <div class="pipeline" id="pipeline">
-        <div class="stage" data-idx="0"><div class="ico">📄</div><div class="name">1. Ticket &amp; Review</div><div class="file">tasks.py · loop.py</div></div>
-        <div class="stage" data-idx="1"><div class="ico">🌿</div><div class="name">2. Worktree</div><div class="file">git_ops.py</div></div>
-        <div class="stage" data-idx="2"><div class="ico">🛠️</div><div class="name">3. Build Agent</div><div class="file">runners.py (build)</div></div>
-        <div class="stage" data-idx="3"><div class="ico">✅</div><div class="name">4. Project Checks</div><div class="file">loop.py (checks)</div></div>
-        <div class="stage" data-idx="4"><div class="ico">🔍</div><div class="name">5. Cross Review</div><div class="file">runners.py (≤3x)</div></div>
-        <div class="stage" data-idx="5"><div class="ico">🛡️</div><div class="name">6. Summary &amp; Gate</div><div class="file">tasks.py · git_ops.py</div></div>
-        <div class="stage" data-idx="6"><div class="ico">🚀</div><div class="name">7. Rebase &amp; Merge</div><div class="file">git_ops.py · board.py</div></div>
+        <div class="stage" data-idx="0">
+          <div class="ico">📄</div>
+          <div class="name">1. Draft Ticket</div>
+          <div class="file">tasks.py</div>
+          <div class="status-tag">draft</div>
+        </div>
+        <div class="stage is-opt" data-idx="1">
+          <div class="ico">🔎</div>
+          <div class="name">2. Ticket Review</div>
+          <div class="file">ticket_review.py · opt</div>
+          <div class="status-tag">ready</div>
+        </div>
+        <div class="stage" data-idx="2">
+          <div class="ico">🛠️</div>
+          <div class="name">3. Build</div>
+          <div class="file">git_ops · routing.py</div>
+          <div class="status-tag">running</div>
+        </div>
+        <div class="stage" data-idx="3">
+          <div class="ico">✅</div>
+          <div class="name">4. Checks &amp; PR</div>
+          <div class="file">loop.py · pr_ops.py</div>
+          <div class="status-tag">running</div>
+        </div>
+        <div class="stage" data-idx="4">
+          <div class="ico">🔍</div>
+          <div class="name">5. Code Review</div>
+          <div class="file">routing.py (≤3x)</div>
+          <div class="status-tag">review</div>
+        </div>
+        <div class="stage" data-idx="5">
+          <div class="ico">🚀</div>
+          <div class="name">6. Eval &amp; Merge</div>
+          <div class="file">eval_gate · git_ops</div>
+          <div class="status-tag">done</div>
+        </div>
+      </div>
+
+      <div class="aux-band">
+        <div class="aux-card" id="auxGate">
+          <div class="aux-head">
+            <span class="pill amber">Human Decision Gate</span>
+            <strong><code>needs-human</code> · <code>inbox</code> · <code>task show</code> · <code>board</code></strong>
+          </div>
+          <div class="aux-sub">Stage 6 pauses here when gated; <code>approve</code> merges, <code>request-changes --feedback</code> loops back to Stage 3.</div>
+          <div class="chip-row">
+            <span class="chip amber">protected</span>
+            <span class="chip amber">visual</span>
+            <span class="chip amber">manual</span>
+            <span class="chip amber">eval</span>
+            <span class="chip amber">checkout</span>
+            <span class="chip red">escalation</span>
+            <span class="chip red">infra</span>
+          </div>
+        </div>
+        <div class="aux-card" id="auxMemory">
+          <div class="aux-head">
+            <span class="pill purple">Optional Memory Loop</span>
+            <strong>Post-Merge · Off by Default</strong>
+          </div>
+          <div class="aux-sub">Stage 6 appends to <code>ledger.jsonl</code> → async <code>ledger reflect</code> → proposals promote back to <code>1. Draft Ticket</code>.</div>
+          <div class="chip-row">
+            <span class="chip purple">ledger.py</span>
+            <span class="chip purple">reflect.py</span>
+            <span class="chip blue">promote → draft</span>
+          </div>
+        </div>
       </div>
 
       <div class="trace-box">
         <div>
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
-            <span class="pill blue" id="stepBadge">Step 1 of 7</span>
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap">
+            <span class="pill blue" id="stepBadge">Step 1 of 6</span>
             <strong id="stepTitle" style="font-size:16px"></strong>
           </div>
           <p id="stepDesc" style="margin:0 0 10px; color:var(--muted); font-size:14px"></p>
@@ -374,7 +484,7 @@
   <!-- 3. CODEBASE MAP -->
   <section id="modules">
     <div class="sec-head">
-      <h2>3. Clickable Codebase Map: Every File in <code>agent-harness</code></h2>
+      <h2>3. Clickable Codebase Map: All 14 Modules, Docs &amp; Tests</h2>
       <p>The entire harness fits in your head. Click any file to inspect what it owns.</p>
     </div>
     <div class="card mod-grid">
@@ -387,36 +497,36 @@
   <section id="adapter">
     <div class="sec-head">
       <h2>4. Project-Agnostic Adapter Pattern</h2>
-      <p>Clean separation between the orchestrator, your AI CLIs, and any target repository.</p>
+      <p>Clean separation between the orchestrator, your AI CLI pools, and any target repository.</p>
     </div>
     <div class="card">
       <div class="grid3">
         <div class="pillar">
           <h3><span class="pill blue">Layer 1</span> agent-harness</h3>
-          <div style="font-size:12.5px; color:var(--muted)">Standalone CLI &amp; Mission Control</div>
+          <div style="font-size:12.5px; color:var(--muted)">Standalone CLI, Inbox &amp; Mission Control</div>
           <ul>
             <li><strong>Knows zero project languages or frameworks.</strong></li>
             <li>Reads <code>harness.toml</code> from whichever repository you run it in.</li>
-            <li>Manages worktrees, checks, cross-model reviews, merge locks, and artifacts.</li>
+            <li>Manages worktrees, checks, inline evals, human decision cards, merge locks, and optional ledger memory.</li>
             <li>Serves the 3-page Mission Control dashboard on <code>127.0.0.1:8765</code>.</li>
           </ul>
         </div>
         <div class="pillar">
-          <h3><span class="pill purple">Layer 2</span> Runner CLIs</h3>
-          <div style="font-size:12.5px; color:var(--muted)">Capability tiers in <code>harness.toml</code></div>
+          <h3><span class="pill purple">Layer 2</span> Runner CLIs &amp; Tier Routing</h3>
+          <div style="font-size:12.5px; color:var(--muted)"><code>[runners.*]</code> + <code>[tiers.*]</code> in <code>harness.toml</code></div>
           <ul>
-            <li>Map <code>build</code>, <code>review</code>, and <code>fast</code> to any installed agent CLI.</li>
-            <li>Built-in adapters for <code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>cursor</code>, and custom <code>shell</code> templates.</li>
-            <li>Unwraps structured JSON output (e.g. Claude cost telemetry) cleanly.</li>
-            <li>Enforces cross-vendor / cross-model review automatically.</li>
+            <li>Map <code>build</code>, <code>review</code>, <code>fast</code>, and <code>eval</code> tiers to primary + <code>fallbacks</code> pools.</li>
+            <li>Built-in adapters for <code>gemini</code>, <code>claude</code> (<code>--permission-mode auto</code> on writes), <code>codex</code>, <code>cursor</code>, and custom <code>shell</code>.</li>
+            <li><code>strategy = "alternate"</code> rotates candidates across task IDs; quota errors fail over via <code>.harness/cooldowns.json</code>.</li>
+            <li>Dynamic <code>require_different</code> excludes the actual builder <code>(runner, model)</code> during review.</li>
           </ul>
         </div>
         <div class="pillar">
           <h3><span class="pill good">Layer 3</span> Any Target Repo</h3>
           <div style="font-size:12.5px; color:var(--muted)">Web app, backend service, CLI, or game</div>
           <ul>
-            <li>Owns its own <code>AGENTS.md</code>, <code>harness.toml</code>, and <code>tasks/T-*.md</code>.</li>
-            <li>Defines its own <code>[[checks]]</code> commands, protected paths, and optional <code>ticket_rules</code>.</li>
+            <li>Owns its own <code>AGENTS.md</code>, <code>harness.toml</code>, and <code>tasks/T-*.md</code> (with optional <code>## Eval Plan</code>).</li>
+            <li>Defines its own <code>[[checks]]</code>, <code>[[evals]]</code>, protected &amp; visual gate globs, and optional <code>ticket_rules</code>.</li>
             <li>Can drop visual proof (<code>.png</code>/<code>.webp</code>/<code>.mp4</code>) into <code>$HARNESS_ARTIFACTS_DIR</code>.</li>
             <li>Works across any number of repos without touching harness code.</li>
           </ul>
@@ -424,7 +534,7 @@
       </div>
       <div class="connector">
         <strong>Onboarding a new repo takes 30 seconds:</strong>
-        <code>cd your-repo</code> → <code>harness init</code> → edit <code>[[checks]]</code> &amp; <code>[tiers.*]</code> in <code>harness.toml</code> → <code>harness doctor</code> → <code>harness board</code>.
+        <code>cd your-repo</code> → <code>harness init</code> → edit <code>[[checks]]</code> &amp; <code>[tiers.*]</code> in <code>harness.toml</code> → <code>harness doctor</code> → <code>harness inbox</code> / <code>harness board</code>.
       </div>
     </div>
   </section>
@@ -463,7 +573,7 @@
   <section id="commands">
     <div class="sec-head">
       <h2>6. CLI Cheat Sheet (Click to Copy)</h2>
-      <p>Run inside any repo containing <code>harness.toml</code> (or pass <code>--project &lt;path&gt;</code> from anywhere).</p>
+      <p>Run inside any repo containing <code>harness.toml</code> (or pass <code>--project &lt;path&gt;</code>). Full flags in <code>docs/reference.md</code>.</p>
     </div>
     <div class="cmd-grid" id="cmdGrid"></div>
   </section>
@@ -474,81 +584,74 @@ const SCENARIOS = {
   happy: [
     {
       stage: 0, state: "is-active",
-      title: "Load harness.toml & Pre-Build Ticket Check",
-      desc: "Reads the repo's harness.toml (focus branch, checks, protected globs, runner tiers) and loads tasks/T-001.md. If require_ticket_review is enabled, validates the task template and spec digest first.",
+      title: "Stage 1 — Draft Ticket & Load harness.toml",
+      desc: "Human (or agent) authors tasks/T-001.md using the two-part template (human summary on top + collapsible Agent Context). harness loads harness.toml and verifies the ticket spec.",
       rule: "Zero project names live in harness code. Swap repo = swap harness.toml.",
-      log: "$ harness run T-001\n[config] project=acme-api focus=main\n[tiers]  build=gemini:gemini-2.5-pro\n[tiers]  review=claude:sonnet\n[task]   T-001: Add exponential backoff to webhook retries"
+      log: "$ harness task ready T-001 && harness run T-001\n[config] project=acme-api focus=main\n[tiers]  build=gemini:pro (fallback: claude:sonnet)\n[tiers]  review=claude:sonnet (fallback: gemini:pro)\n[task]   T-001: Add exponential backoff to webhook retries"
     },
     {
       stage: 1, state: "is-active",
-      title: "Create Isolated Worktree",
-      desc: "git_ops.py creates a clean branch task/T-001 in ../acme-api-worktrees/T-001 off main. Your primary checkout is never dirtied while agents run.",
-      rule: "Worktrees are auto-deleted after merge — no stale worktree graveyard.",
-      log: "[git]   worktree add ../acme-api-worktrees/T-001 -b task/T-001 main\n[state] T-001 -> running (attempt 1)"
+      title: "Stage 2 (Optional) — Pre-Build Ticket Review",
+      desc: "When require_ticket_review = true, ticket_review.py validates required sections (and optional ## Eval Plan) and runs a read-only codebase check. Results are cached by SHA-256 spec digest.",
+      rule: "Any edit to tasks/T-001.md invalidates the cached digest automatically.",
+      log: "[template] validate_task_template(T-001) -> OK\n[ticket]   digest 8a3f9c12 already passed -> proceeding"
     },
     {
       stage: 2, state: "is-active",
-      title: "Run Builder Agent (Tier: build)",
-      desc: "runners.py launches the configured build CLI inside the worktree with AGENTS.md, the task spec, enabled check names, and [loop.env].",
-      rule: "One thin adapter translates build_argv() for gemini, claude, codex, cursor, or shell.",
-      log: "[runner] exec gemini -m gemini-2.5-pro -p \"\" --yolo\n[runner] exit=0 duration=38.4s\n[git]    1 commit on task/T-001 (src/webhooks.py, tests/test_webhooks.py)"
+      title: "Stage 3 — Build in Isolated Worktree",
+      desc: "git_ops.py creates branch task/T-001 in ../acme-api-worktrees/T-001 off main. routing.py invokes [tiers.build] inside the worktree with AGENTS.md, the spec, and [loop.env].",
+      rule: "Your primary checkout is untouched; stale dead-PID locks are recovered by `harness tick`.",
+      log: "[git]    worktree add ../acme-api-worktrees/T-001 -b task/T-001 main\n[state]  T-001 -> running (attempt 1)\n[runner] exec gemini -m pro -p \"\" --yolo (exit=0, 38.4s)\n[git]    1 commit on task/T-001 (src/webhooks.py, tests/test_webhooks.py)"
     },
     {
       stage: 3, state: "is-active",
-      title: "Run Deterministic Project Checks",
-      desc: "loop.py executes every enabled [[checks]] command from harness.toml plus any task-specific checks, setting HARNESS_ARTIFACTS_DIR for optional visual proof.",
-      rule: "GPU checks (gpu = true) are skipped cleanly when gpu_checks_enabled = false.",
-      log: "[check] ruff-lint   PASS (0.6s)\n[check] typecheck   PASS (2.1s)\n[check] pytest      PASS (4.8s)"
+      title: "Stage 4 — Deterministic Checks, Summary & Optional Draft PR",
+      desc: "loop.py runs all enabled [[checks]] plus task-specific checks with HARNESS_ARTIFACTS_DIR set, writes the two-part summary to .harness/summaries/T-001.md, and opens/updates a Draft PR if [pr].enabled = true.",
+      rule: "Already have commits in a worktree? `harness task land T-001` jumps directly into Stage 4.",
+      log: "[check]   ruff-lint PASS (0.6s) · typecheck PASS (2.1s) · pytest PASS (4.8s)\n[summary] wrote .harness/summaries/T-001.md (human top + Agent Context)"
     },
     {
       stage: 4, state: "is-active",
-      title: "Cross-Vendor Review (Read-Only)",
-      desc: "A different runner/model (claude:sonnet) receives ONLY the git diff, passing check summary, and task criteria. It runs read-only and ignores unrelated code.",
-      rule: "Enforces real cross-model review — never the same (runner, model) reviewing itself.",
+      title: "Stage 5 — Cross-Model Code Review (Read-Only)",
+      desc: "routing.py picks a reviewer from [tiers.review], dynamically excluding the actual builder (gemini, pro). The reviewer sees only the git diff, check summary, and task criteria.",
+      rule: "Enforces real cross-model review — never the same (runner, model) reviewing its own code.",
       log: "[review] round 1/3 runner=claude:sonnet (read-only)\n[review] diff size: 2 files (+48 / -9)\n[review] output: VERDICT: PASS"
     },
     {
-      stage: 5, state: "is-active",
-      title: "Draft Two-Part PR Summary & Protected-Path Check",
-      desc: "tasks.render_pr_summary() writes a two-part summary (human top + collapsible Agent Context) to .harness/summaries/T-001.md. git_ops.match_protected() confirms no [protected].paths globs were touched.",
-      rule: "Summaries are written before the gate so both auto-merged and needs-human tasks have full context in Mission Control.",
-      log: "[summary] wrote .harness/summaries/T-001.md (human top + Agent Context)\n[gate]    changed: [src/webhooks.py, tests/test_webhooks.py]\n[gate]    protected hits: [] -> auto-merge allowed"
-    },
-    {
-      stage: 6, state: "is-done",
-      title: "Serialized Rebase, Verify, Fast-Forward & Clean",
-      desc: "Acquires merge.lock, rebases task/T-001 onto main, re-runs checks if main advanced, fast-forwards main, updates .harness/summaries/T-001.md with the landed commit SHA, logs task.done, and deletes the worktree.",
-      rule: "Every merge stays linear and verifiable; run `harness revert T-001` anytime to undo it.",
-      log: "[lock]    acquired merge.lock\n[git]     rebase main -> up-to-date\n[git]     merge --ff-only task/T-001 -> c91a4e2f\n[summary] updated .harness/summaries/T-001.md (commit c91a4e2f)\n[clean]   removed ../acme-api-worktrees/T-001\n[done]    T-001: Merged c91a4e2f onto main"
+      stage: 5, state: "is-done", aux: "memory",
+      title: "Stage 6 — Inline Eval, Gate Check, Rebase & Merge",
+      desc: "Runs any configured inline eval probe, confirms no protected/visual/manual gate triggers, acquires merge.lock, rebases onto main (re-verifying if base moved), fast-forwards main, cleans the worktree, and appends to ledger.jsonl if enabled.",
+      rule: "Linear history with one-command undo: run `harness revert T-001` anytime (moves task to parked).",
+      log: "[eval]    inline suite=api-bench -> neutral (within tolerance)\n[gate]    protected=[] visual=[] -> auto-merge allowed\n[git]     rebase main -> merge --ff-only task/T-001 -> c91a4e2f\n[clean]   removed ../acme-api-worktrees/T-001\n[ledger]  appended L-014 (verdict=neutral, review_rounds=1)\n[done]    T-001 merged onto main"
     }
   ],
   ticket_revise: [
     {
       stage: 0, state: "is-active",
       title: "Draft Ticket Created From Two-Part Template",
-      desc: "Human + agent create tasks/T-001.md using the standard template (Summary, Source, Done when, Out of scope + collapsible Agent Context with Files to read, Test plan, Evidence).",
+      desc: "Human + agent create tasks/T-001.md using the standard template (Summary, Source, Done when, Out of scope + collapsible Agent Context with Files to read, Test plan, Evidence, optional Eval Plan).",
       rule: "Fast deterministic template checks reject missing sections or untouched placeholders before spending any LLM tokens.",
       log: "$ harness task review T-001 --revise\n[template] validate_task_template(T-001) -> OK\n[ticket]   starting read-only codebase review (round 1/2)"
     },
     {
-      stage: 0, state: "is-warn",
+      stage: 1, state: "is-warn",
       title: "Ticket Reviewer Round 1: VERDICT: REVISE",
-      desc: "The read-only ticket reviewer inspects the listed Files to read, spots an existing retry helper and a vague test plan, and outputs concrete [category] blockers.",
-      rule: "Catching duplicate systems or weak criteria before build saves an entire builder + CI cycle.",
+      desc: "ticket_review.py inspects the listed Files to read, spots an existing retry helper and a vague test plan, and outputs concrete [category] blockers.",
+      rule: "Catching duplicate systems or weak criteria before Stage 3 saves an entire builder + CI cycle.",
       log: "[ticket] round 1/2 -> VERDICT: REVISE\n  [already-exists] src/webhooks/config.py already defines max_delay_s\n  [testing] specify unit test assertions for jitter ceiling clamp\n[loop]   routing findings to scoped ticket reviser..."
     },
     {
       stage: 0, state: "is-active",
       title: "Scoped Ticket Reviser Edits Only tasks/T-001.md",
-      desc: "When auto_revise_ticket = true (or --revise is passed), a reviser agent edits ONLY tasks/T-001.md to address the blockers, logs ticket_review.revise, and re-runs the reviewer.",
+      desc: "When auto_revise_ticket = true (or --revise is passed), a reviser agent edits ONLY tasks/T-001.md to address the blockers, verifies no other repo files changed, and re-runs the reviewer.",
       rule: "Capped at review.ticket_max_rounds (default 2). Editing the ticket updates its SHA-256 spec digest automatically.",
-      log: "[revise] edited tasks/T-001.md (referenced existing max_delay_s + added ceiling test plan)\n[event]  ticket_review.revise (round 1)\n[ticket] re-running read-only reviewer (round 2/2)..."
+      log: "[revise] edited tasks/T-001.md (referenced max_delay_s + added ceiling test plan)\n[event]  ticket_review.revise (round 1)\n[ticket] re-running read-only reviewer (round 2/2)..."
     },
     {
-      stage: 0, state: "is-done",
+      stage: 1, state: "is-done",
       title: "Ticket Reviewer Round 2: VERDICT: PASS → Ready",
-      desc: "The revised ticket passes all rubric checks. `harness tick` (or `harness task ready`) marks T-001 ready for a builder worktree.",
-      rule: "If still failing after ticket_max_rounds, the loop stops cleanly and surfaces ticket_findings in Mission Control.",
+      desc: "The revised ticket passes all rubric checks. `harness tick` (or `harness task ready T-001`) marks T-001 ready for a Stage 3 worktree build.",
+      rule: "If still failing after ticket_max_rounds, the task stays in draft with ticket_findings surfaced in `harness inbox` & Mission Control.",
       log: "[ticket] round 2/2 -> VERDICT: PASS (digest 8a3f9c12)\n[state]  T-001 -> ready (ready for `harness run T-001`)"
     }
   ],
@@ -562,107 +665,183 @@ const SCENARIOS = {
     },
     {
       stage: 3, state: "is-active",
-      title: "Checks Green → Push Branch & Open Draft PR",
+      title: "Stage 4 — Checks Green → Push Branch & Open Draft PR",
       desc: "After builder commits and checks pass, loop.py writes .harness/summaries/T-001.md, pushes task/T-001 with --force-with-lease, and opens a Draft PR using the summary file as --body-file.",
       rule: "Every review-fix round updates the same PR cleanly via `gh pr edit` instead of opening duplicate PRs.",
       log: "[summary] wrote .harness/summaries/T-001.md\n[git]     push -u origin task/T-001 --force-with-lease\n[pr]      gh pr create --base main --head task/T-001 --body-file .harness/summaries/T-001.md --draft\n[event]   pr.created -> https://github.com/org/repo/pull/42"
     },
     {
       stage: 4, state: "is-active",
-      title: "Cross-Model Review Passes → Mark PR Ready",
+      title: "Stage 5 — Cross-Model Review Passes → Mark PR Ready",
       desc: "Once the read-only reviewer outputs VERDICT: PASS, loop.py refreshes .harness/summaries/T-001.md, updates the PR body, and runs `gh pr ready`.",
-      rule: "Human reviewers and Mission Control immediately get a clickable `PR #42` link backed by the two-part summary.",
+      rule: "Human reviewers, `harness inbox`, and Mission Control immediately get a clickable `PR #42` link backed by the two-part summary.",
       log: "[review]  round 1/3 -> VERDICT: PASS\n[pr]      gh pr edit https://github.com/org/repo/pull/42 --body-file .harness/summaries/T-001.md\n[pr]      gh pr ready https://github.com/org/repo/pull/42\n[event]   pr.ready"
     },
     {
-      stage: 6, state: "is-done",
-      title: "Gate → Auto-Merge PR (or Pause in needs-human)",
-      desc: "If no protected paths match and pr.auto_merge = true, loop.py runs `gh pr merge --squash --delete-branch` and cleans the worktree. Otherwise it pauses in needs-human with the PR link until you click Approve or run `harness task approve T-001`.",
-      rule: "Set `pr.auto_merge = false` anytime to require human review on every ready PR while still automating draft, checks, and cross-review.",
+      stage: 5, state: "is-done",
+      title: "Stage 6 — Gate → Auto-Merge PR (or Pause in needs-human)",
+      desc: "If ungated and pr.auto_merge = true, loop.py runs `gh pr merge --squash --delete-branch` and cleans the worktree. With pr.auto_merge = false, it pauses with gate_reason = \"manual\" until you run `harness task approve T-001`.",
+      rule: "Set `pr.auto_merge = false` anytime to require human sign-off on every PR while automating draft, checks, and cross-review.",
       log: "[pr]      gh pr merge https://github.com/org/repo/pull/42 --squash --delete-branch\n[event]   pr.merged · task.done\n[clean]   removed ../acme-api-worktrees/T-001"
     }
   ],
   review_fix: [
     {
       stage: 2, state: "is-active",
-      title: "Attempt 1: Builder Ships Initial Code",
-      desc: "Builder finishes and commits, and all automated project checks pass green.",
+      title: "Stage 3 — Attempt 1: Builder Ships Initial Code",
+      desc: "Builder finishes and commits on task/T-001, and all Stage 4 automated project checks pass green.",
       rule: "Checks catch syntax/tests; cross-model review catches logic bugs, edge cases, and bloat.",
       log: "[build] attempt 1 ok -> checks PASS\n[state] T-001 -> review (round 1)"
     },
     {
       stage: 4, state: "is-warn",
-      title: "Review Round 1: VERDICT: FIX",
-      desc: "The second model spots a defect in the diff and outputs VERDICT: FIX with categorized [category] file:line blockers. Findings route straight back to the builder.",
-      rule: "Structured rejection categories are logged to events.jsonl for visibility.",
+      title: "Stage 5 — Review Round 1: VERDICT: FIX",
+      desc: "The second model spots a defect in the diff and outputs VERDICT: FIX with categorized [category] file:line blockers. Findings route straight back to Stage 3.",
+      rule: "Structured rejection categories are logged to events.jsonl for process telemetry and reflection.",
       log: "[review] round 1/3 -> VERDICT: FIX\n  [bug] src/webhooks.py:88 jitter can exceed max_delay_s\n  [missing-test] tests/test_webhooks.py add ceiling test\n[loop]  routing findings back to builder..."
     },
     {
       stage: 2, state: "is-active",
-      title: "Attempt 2: Builder Fixes Exact Findings",
+      title: "Stage 3 — Attempt 2: Builder Fixes Exact Findings",
       desc: "Builder receives the exact blockers, clamps jitter to max_delay_s, adds a regression test, and commits.",
-      rule: "If review still fails after max_rounds (default 3), the task pauses in needs-human instead of merging unreviewed code.",
+      rule: "If review still fails after review.max_rounds (default 3), the task pauses as `escalation` (fix-first gate) instead of merging unreviewed code.",
       log: "[build] attempt 2 (with review round 1 findings)\n[build] exit=0 -> fixed src/webhooks.py:88 + regression test"
     },
     {
       stage: 3, state: "is-active",
-      title: "Checks Re-Run Fresh",
-      desc: "Every enabled check runs again on the updated commit.",
+      title: "Stage 4 — Checks Re-Run Fresh",
+      desc: "Every enabled check runs again on the updated commit and refreshes .harness/summaries/T-001.md.",
       rule: "No stale verification: every new commit must pass checks fresh.",
       log: "[check] ruff-lint PASS · typecheck PASS · pytest PASS"
     },
     {
       stage: 4, state: "is-done",
-      title: "Review Round 2 (Blocker-Only): VERDICT: PASS",
-      desc: "Re-review checks ONLY whether prior blockers were resolved without introducing new bugs, then merges cleanly onto main.",
+      title: "Stage 5 → 6 — Blocker-Only Re-Review: VERDICT: PASS",
+      desc: "Round 2 checks ONLY whether prior blockers were resolved without introducing new bugs, then proceeds to Stage 6 to merge cleanly onto main.",
       rule: "Scoped re-review prevents endless nitpick spirals.",
-      log: "[review] round 2/3 -> VERDICT: PASS\n[done]   T-001 merged & worktree cleaned"
+      log: "[review] round 2/3 (blocker-only) -> VERDICT: PASS\n[done]   T-001 merged & worktree cleaned"
     }
   ],
   protected: [
     {
       stage: 2, state: "is-active",
-      title: "Builder Completes Change Touching a Protected File",
-      desc: "The task modifies .github/workflows/ci.yml (a protected glob). Build, checks, and cross-model review all pass.",
-      rule: "Agents can propose sensitive edits safely in a worktree, but cannot merge them unilaterally.",
+      title: "Stage 3–5 — Builder Edits a Protected File",
+      desc: "The task modifies .github/workflows/ci.yml (matching [protected].paths). Build, checks, and cross-model review all pass.",
+      rule: "Agents can propose sensitive edits safely in an isolated worktree, but cannot merge them unilaterally.",
       log: "[build]  ok\n[checks] PASS\n[review] VERDICT: PASS"
     },
     {
-      stage: 5, state: "is-stop",
-      title: "PR Summary Written & Protected Gate Pauses (needs-human)",
-      desc: "The two-part PR summary is saved to .harness/summaries/T-001.md, then git_ops.match_protected() matches .github/workflows/ci.yml. The worktree stays intact and one card appears under 'Needs You' on Mission Control.",
-      rule: "Human attention is reserved for protected files or true blockers — with the PR summary ready to skim.",
-      log: "[summary] wrote .harness/summaries/T-001.md\n[gate]    BLOCKED: protected path matched: .github/workflows/ci.yml\n[state]   T-001 -> needs-human\n[board]   1 item added to 'Needs You'"
+      stage: 5, state: "is-stop", aux: "gate",
+      title: "Stage 6 — Protected Gate Pauses in needs-human",
+      desc: "git_ops.match_protected() matches .github/workflows/ci.yml. The worktree stays intact, gate_reason = \"protected\" is recorded, and a decision card appears in `harness inbox` and Mission Control.",
+      rule: "Human attention is reserved for real gates — with the summary, diff stat, and exact next command ready to skim.",
+      log: "[gate]  PAUSED: protected path matched: .github/workflows/ci.yml\n[state] T-001 -> needs-human (gate_reason=protected)\n\n$ harness inbox\nNEEDS YOUR DECISION (1)\n  T-001 [protected] Update CI workflow\n  Approve will: rebase and fast-forward onto main\n  Next: harness task approve T-001 | harness task request-changes T-001 --feedback \"...\""
     },
     {
-      stage: 6, state: "is-done",
-      title: "Inspect PR Summary + Diff & Approve in One Click (or CLI)",
-      desc: "Read the two-part PR / Change Summary, git diff, and any visual evidence in Mission Control, then click 'Approve & Merge' (or run `harness task approve T-001`).",
+      stage: 5, state: "is-done",
+      title: "Inspect Card / Diff & Approve (CLI or Mission Control)",
+      desc: "Inspect the decision card via `harness task show T-001` (or Mission Control), then run `harness task approve T-001` (or click Approve & Merge).",
       rule: "Same-origin POST guard blocks cross-site or forged board actions with HTTP 403.",
-      log: "$ harness task approve T-001\n[git]     merge --ff-only task/T-001 -> 7f2b910c\n[clean]   removed ../acme-api-worktrees/T-001"
+      log: "$ harness task approve T-001\n[git]   merge --ff-only task/T-001 -> 7f2b910c\n[clean] removed ../acme-api-worktrees/T-001"
     }
   ],
   check_fail: [
     {
       stage: 2, state: "is-active",
-      title: "Attempt 1: Builder Commits With Lint + Type Errors",
+      title: "Stage 3 — Attempt 1: Builder Commits With Lint + Type Errors",
       desc: "Builder finishes coding and commits on task/T-001.",
-      rule: "Uncommitted files bounce back automatically before checks run.",
+      rule: "Uncommitted files bounce back automatically before Stage 4 checks run.",
       log: "[build] attempt 1 exit=0 (1 commit)"
     },
     {
       stage: 3, state: "is-stop",
-      title: "Fast Checks Batch Failures, Heavy Checks Skip",
+      title: "Stage 4 — Fast Checks Batch Failures, Heavy Checks Skip",
       desc: "Checks marked continue_on_fail = true all run and batch their head+tail errors together; slow integration tests skip until static checks are green.",
       rule: "One retry fixes all static errors at once without wasting reviewer or integration-test time.",
       log: "[check] ruff-lint   FAIL (0.5s): unused import `time`\n[check] typecheck   FAIL (1.9s): Incompatible return type\n[check] pytest      SKIPPED (prior check failed)\n[loop]  sending batched feedback to builder (attempt 2/3)"
     },
     {
       stage: 2, state: "is-active",
-      title: "Attempt 2: Builder Fixes Both & Passes",
+      title: "Stage 3 → 4 — Attempt 2: Builder Fixes Both & Passes",
       desc: "Builder resolves both diagnostics in one pass, commits, and all checks go green.",
-      rule: "Up to build_max_attempts (default 3) self-heal retries before escalating to needs-human.",
-      log: "[build] attempt 2 exit=0\n[check] ruff-lint PASS · typecheck PASS · pytest PASS -> proceeding to review"
+      rule: "Up to loop.build_max_attempts (default 3) self-heal retries before pausing in `needs-human` (`escalation`).",
+      log: "[build] attempt 2 exit=0\n[check] ruff-lint PASS · typecheck PASS · pytest PASS -> proceeding to Stage 5 review"
+    }
+  ],
+  eval_gate: [
+    {
+      stage: 5, state: "is-warn", aux: "gate",
+      title: "Stage 6 — Inline Eval Detects Regression / Not-Comparable",
+      desc: "After checks and cross-model review pass, eval_gate.py runs the inline [[evals]] suite against .harness/evals/<suite>.baseline.json. A metric regresses beyond tolerance (or baseline ancestry diverged -> not-comparable).",
+      rule: "With [eval].soft_gate_on_regression = true (default), regressed / not-comparable / invalid-eval pause for human judgment instead of silently shipping.",
+      log: "[eval]  running inline suite=self-probe (HARNESS_EVAL_OUT=...)\n[eval]  p95_ms: 142.0 vs baseline 118.0 (tolerance 5.0) -> VERDICT: regressed\n[gate]  PAUSED: eval gate (verdict=regressed)\n[state] T-009 -> needs-human (gate_reason=eval)"
+    },
+    {
+      stage: 5, state: "is-active", aux: "gate",
+      title: "Human Triage via `harness inbox` & `task show`",
+      desc: "cards.py prints a plain-English decision card showing the eval delta, diff stat, what `approve` will do (merge + re-anchor baseline), and the alternative `request-changes` command.",
+      rule: "Baselines NEVER advance automatically on regressed or not-comparable — only on `improved` or explicit human approval (and never on `invalid-eval`).",
+      log: "$ harness inbox\nNEEDS YOUR DECISION (1)\n  T-009 [eval] Add streaming JSON parser\n  Verification: Eval (self-probe): regressed — p95_ms +24.0ms\n  Approve will: rebase and fast-forward onto main; re-anchor self-probe eval baseline\n  Next: harness task approve T-009 | harness task request-changes T-009 --feedback \"...\""
+    },
+    {
+      stage: 5, state: "is-done", aux: "memory",
+      title: "Approve Re-Anchors Baseline & Logs Ledger Entry",
+      desc: "Deciding the tradeoff is intentional (e.g. richer validation), you run `harness task approve T-009`. harness merges, writes the new baseline commit + metrics to .harness/evals/self-probe.baseline.json, and appends a flagged ledger entry.",
+      rule: "Post-merge ledger writes are deterministic and signal-gated: `harness ledger reflect` can later analyze flagged regressions asynchronously.",
+      log: "$ harness task approve T-009\n[git]    merge --ff-only task/T-009 -> d41e8a10\n[eval]   re-anchored .harness/evals/self-probe.baseline.json @ d41e8a10\n[ledger] appended L-019 (verdict=regressed, needs_reflection=true)\n$ harness ledger reflect\n[reflect] classified problem_key=parser-alloc-overhead -> proposal P-004"
+    }
+  ],
+  request_changes: [
+    {
+      stage: 5, state: "is-warn", aux: "gate",
+      title: "Stage 6 — Visual / Manual Gate Pauses in needs-human",
+      desc: "Build, checks, and cross-model review pass, and visual screenshots land in .harness/artifacts/T-004/. Because a path matched visual_gate_paths (or ticket set human_gate = \"visual\" / \"manual\"), Stage 6 pauses cleanly.",
+      rule: "Worktree task/T-004 stays intact so you can inspect the diff and visual evidence strip before deciding.",
+      log: "[checks] PASS (2 screenshots saved to .harness/artifacts/T-004/)\n[review] VERDICT: PASS\n[gate]   PAUSED: visual gate matched (ui/styles.css)\n[state]  T-004 -> needs-human (gate_reason=visual)"
+    },
+    {
+      stage: 2, state: "is-active", aux: "gate",
+      title: "Human Sends Feedback Back to Stage 3 Build",
+      desc: "Spotting a layout overlap in Mission Control (or `harness task show T-004`), you run `harness task request-changes T-004 --feedback \"...\" --rerun`. loop.request_changes() appends your note to TaskState.human_feedback, moves status to ready, and restarts Stage 3.",
+      rule: "Reuses the existing task/T-004 worktree — no lost commits, and the builder receives your exact human_feedback block in its prompt.",
+      log: "$ harness task request-changes T-004 --feedback \"Fix mobile header wrap below 640px\" --rerun\n[event]  task.request_changes (task=T-004)\n[state]  T-004 -> ready -> running (reusing worktree task/T-004)\n[build]  prompt includes: ## Human Feedback (from previous gate)"
+    },
+    {
+      stage: 3, state: "is-active",
+      title: "Stage 4 & 5 — Updated Worktree Re-Verified & Re-Reviewed",
+      desc: "Builder adjusts the breakpoint, commits on task/T-004, re-runs all checks (refreshing visual artifacts & summary), and passes fresh cross-model review.",
+      rule: "Every human-requested revision gets full deterministic checks and cross-model review before returning to the gate.",
+      log: "[build]   exit=0 -> committed fix on task/T-004\n[checks]  PASS (updated screenshots in .harness/artifacts/T-004/)\n[review]  VERDICT: PASS\n[state]   T-004 -> needs-human (gate_reason=visual)"
+    },
+    {
+      stage: 5, state: "is-done",
+      title: "Stage 6 — Visual Confirmed → Approve & Merge",
+      desc: "You inspect the updated screenshot in Mission Control, confirm the fix, and run `harness task approve T-004` to rebase, fast-forward merge onto main, and delete the worktree.",
+      rule: "Human feedback loops stay inside one ticket and one worktree from draft to merge.",
+      log: "$ harness task approve T-004\n[git]   merge --ff-only task/T-004 -> 5c0f3b91\n[clean] removed ../acme-web-worktrees/T-004\n[done]  T-004 merged onto main"
+    }
+  ],
+  tier_failover: [
+    {
+      stage: 2, state: "is-active",
+      title: "Stage 3 — `strategy = \"alternate\"` Rotates Primary by Task ID",
+      desc: "With [tiers.build] strategy = \"alternate\" and a 2-model pool [gemini:pro, claude:sonnet], routing.ordered_candidates() rotates the starting candidate across consecutive task IDs (T-001 -> gemini:pro, T-002 -> claude:sonnet).",
+      rule: "Spreads load across providers automatically without manual config edits between tasks.",
+      log: "[tiers.build] strategy=alternate pool=[gemini:pro, claude:sonnet]\n[routing]     T-001 -> primary=gemini:pro\n[routing]     T-002 -> primary=claude:sonnet\n[runner]      exec claude -p --model sonnet --output-format json --permission-mode auto"
+    },
+    {
+      stage: 2, state: "is-warn",
+      title: "Primary Hits Quota → `.harness/cooldowns.json` & Instant Failover",
+      desc: "claude:sonnet exits non-zero with a 429 / usage-limit message. routing.is_quota_error() matches the high-signal pattern, parse_reset_until() clamps the reset window to [60s, 24h] (default 30m), writes .harness/cooldowns.json, logs `runner.fallback`, and retries immediately on gemini:pro.",
+      rule: "Subsequent tasks skip cooled-down candidates automatically until the UTC window expires (view active cooldowns with `harness doctor`).",
+      log: "[runner]  claude:sonnet FAILED: \"You've hit your usage limit · resets at 5:00pm (UTC)\"\n[routing] recorded cooldown claude:sonnet -> 2026-12-07T01:00:00Z (.harness/cooldowns.json)\n[event]   runner.fallback from=claude:sonnet to=gemini:pro reason=quota\n[runner]  exec gemini -m pro -p \"\" --yolo -> exit=0 (built T-002!)"
+    },
+    {
+      stage: 4, state: "is-done",
+      title: "Stage 5 — Dynamic `require_different` Cross-Model Review",
+      desc: "Because gemini:pro actually built T-002 after failover, review.require_different = true dynamically excludes (gemini, pro) from [tiers.review] and routes read-only review to the next active distinct candidate (e.g. codex:gpt-5).",
+      rule: "Cross-review checks the ACTUAL builder recorded in TaskState.executed_by, not just the static primary tier config.",
+      log: "[state]   T-002 executed_by=gemini:pro\n[routing] tiers.review exclude=(gemini, pro) | skip cooldown=(claude, sonnet)\n[review]  selected codex:gpt-5 (read-only) -> VERDICT: PASS\n[done]    T-002 merged onto main (zero manual intervention)"
     }
   ]
 };
@@ -673,122 +852,189 @@ const MODULES = [
     summary: "Loads and validates one `harness.toml` from any target git repo. Zero hardcoded project or vendor paths.",
     owns: [
       "Finds `harness.toml` walking upward from cwd (or `--project`)",
-      "Parses `[project]`, `[protected]`, `[loop]` + `[loop.env]`, `[review]`, opt-in `[pr]`, `[runners.*]`, `[tiers.*]`, `[[checks]]`, `[extensions]`",
-      "Exposes `summaries_path` (`.harness/summaries`) and `STARTER_TOML` for `harness init`"
+      "Parses `[project]`, `[protected]`, `[loop]` + `[loop.env]`, `[review]`, `[board]`, `[pr]`, `[runners.*]`, `[tiers.*]` (incl. `strategy` & `fallbacks`), `[[checks]]`, `[eval]`/`[[evals]]`, `[ledger]`, `[self_improve]`, `[extensions]`",
+      "Validates invariants (e.g. at most one inline eval, valid metric directions) and provides `STARTER_TOML` for `harness init`"
     ],
-    snippet: `[review]\nmax_rounds = 3\nrequire_ticket_review = true\nticket_max_rounds = 2\nauto_revise_ticket = true\n\n[pr]\nenabled = false  # opt-in gh PR lifecycle\ndraft = true\nauto_merge = true\nmerge_method = "squash"`
+    snippet: `[tiers.build]\nrunner = "gemini"\nmodel = "pro"\nstrategy = "alternate"\nfallbacks = [{ runner = "claude", model = "sonnet" }]\n\n[eval]\nenabled = true\nsoft_gate_on_regression = true`
   },
   {
     file: "harness/runners.py", loc: "Python · stdlib", tag: "purple", role: "Vendor Adapter",
     summary: "The ONLY file that knows CLI flags for Gemini, Claude, Codex, Cursor, and custom shell runners.",
     owns: [
-      "`resolve_command()` resolves platform executable shims cleanly",
-      "`build_argv()` translates `(kind, model, readonly)` to each CLI's invocation syntax",
-      "`parse_runner_output()` unwraps structured JSON envelopes (e.g. Claude cost telemetry) and enforces timeouts"
+      "`resolve_command()` resolves platform executable shims cleanly (e.g. `.exe`/`.cmd` on Windows)",
+      "`build_argv()` translates `(kind, model, readonly)` to each CLI; Claude write steps default to `--permission-mode auto` (read-only omits it; explicit flags in `args` are preserved)",
+      "`parse_runner_output()` & `parse_runner_usage()` unwrap Claude JSON cost/token telemetry; `run_process_tree()` kills full process trees on timeout"
     ],
-    snippet: `gemini -> gemini -m <model> -p "" --yolo\nclaude -> claude -p --model <model> --output-format json\ncodex  -> codex exec --model <model> --sandbox workspace-write -\ncursor -> agent -p --model <model>\nshell  -> <custom command template>`
+    snippet: `gemini -> gemini -m <model> -p "" [--yolo on write]\nclaude -> claude -p --model <model> --output-format json [--permission-mode auto on write]\ncodex  -> codex exec --model <model> --sandbox <read-only|workspace-write> -\ncursor -> agent -p --model <model>\nshell  -> <custom command template with {model} {readonly} {prompt_file}>`
   },
   {
-    file: "harness/tasks.py", loc: "Python · stdlib", tag: "good", role: "Task & Summary Store",
-    summary: "Two-part Markdown tasks (`tasks/T-001.md`), template validation, spec digesting, PR summary rendering, and JSON runtime state.",
+    file: "harness/routing.py", loc: "Python · stdlib", tag: "cyan", role: "Tier Router",
+    summary: "Vendor-neutral tier routing: `fallback` vs `alternate` pools, high-signal quota detection, failover, and cooldown persistence.",
     owns: [
-      "Two-part task template (`Summary`, `Source`, `Done when`, `Out of scope` + collapsible `Agent Context` with `Files to read`, `Test plan`, `Evidence`)",
-      "SHA-256 spec digest invalidates stale ticket reviews whenever a task file is edited",
-      "`render_pr_summary()` + `save_pr_summary()` write two-part summaries to `.harness/summaries/<id>.md`"
+      "`ordered_candidates()` rotates candidates across consecutive task IDs when `strategy = \"alternate\"` and applies dynamic `exclude=(runner, model)` for cross-review",
+      "`is_quota_error()` + `parse_reset_until()` detect 429/usage-limit output and clamp UTC reset windows to `[60s, 24h]` (default `30m`)",
+      "Persists active cooldowns atomically in `.harness/cooldowns.json`, logs `runner.fallback`, and fails over seamlessly inside `run_tier()`"
     ],
-    snippet: `+++\nid = "T-001"\ntitle = "Add retry backoff"\nbrief = "B-001"\n+++\n\n## Summary\n...\n<details><summary>Agent Context</summary>\n## Files to read\n## Test plan\n</details>`
+    snippet: `ordered_candidates(tier, task_id="T-002", exclude=("gemini", "pro"))\nrun_tier(cfg, tier, prompt, cwd) ->\n  1. skip cooled-down candidates in .harness/cooldowns.json\n  2. on quota error -> record_cooldown() + log runner.fallback\n  3. retry immediately on next active candidate`
+  },
+  {
+    file: "harness/tasks.py", loc: "Python · stdlib", tag: "good", role: "Task & State Store",
+    summary: "Two-part Markdown tasks (`tasks/T-NNN.md`), template validation, SHA-256 spec digesting, PR summary rendering, and `.harness/` state/events.",
+    owns: [
+      "Parses/scaffolds two-part tickets (`Summary`, `Source`, `Done when`, `Out of scope` + collapsible `Agent Context` with optional `## Eval Plan`)",
+      "Computes SHA-256 spec digests so edits invalidate stale ticket reviews; persists `TaskState` JSON atomically (incl. `gate_reason`, `human_feedback`, `eval_*`, `pr_*`)",
+      "Writes two-part change summaries to `.harness/summaries/<id>.md` and appends structured events to `.harness/events.jsonl`"
+    ],
+    snippet: `+++\nid = "T-001"\ntitle = "Add retry backoff"\nbrief = "B-001"\nhuman_gate = "visual"\n+++\n\n## Summary\n...\n<details><summary>Agent Context</summary>\n## Eval Plan\n- Hypothesis: ...\n</details>`
+  },
+  {
+    file: "harness/cards.py", loc: "Python · stdlib", tag: "amber", role: "Decision Cards",
+    summary: "Renders scannable, plain-English decision cards for human triage in `harness inbox` and `harness task show <id>`.",
+    owns: [
+      "Groups `needs-human` (first) and `draft` tasks by `brief` in `harness inbox` with clear verification and diff stat summaries",
+      "Explains exactly what `harness task approve <id>` will do (FF vs PR merge, eval baseline re-anchor, or why `escalation`/`infra` blocks plain approve)",
+      "Surfaces `Done when` criteria, dependency status, review findings, recorded `human_feedback`, links (`file://` & PR URL), and exact next commands"
+    ],
+    snippet: `$ harness inbox\nNEEDS YOUR DECISION (1)\n  T-009 [eval] Add streaming JSON parser\n  Approve will: rebase and fast-forward onto main; re-anchor self-probe baseline\n  Next: harness task approve T-009 | harness task request-changes T-009 --feedback "..."`
+  },
+  {
+    file: "harness/ticket_review.py", loc: "Python · stdlib", tag: "cyan", role: "Ticket Reviewer",
+    summary: "Pre-build read-only ticket review, scoped auto-revision loop, and shared `VERDICT: PASS | REVISE | FIX` parser.",
+    owns: [
+      "Validates task template (and optional `## Eval Plan`) before running a read-only codebase review via `[tiers.review]`",
+      "With `auto_revise_ticket = true` (or `--revise`), runs a scoped reviser that may edit ONLY `tasks/<id>.md`, reverting or flagging out-of-scope edits",
+      "Provides `review_passed()`, `has_verdict()`, and categorized `extract_review_reasons()` used by both ticket and code review"
+    ],
+    snippet: `review_and_revise_ticket(cfg, task)\n  -> validate_task_template()\n  -> read-only codebase check (VERDICT: PASS | REVISE)\n  -> [if REVISE & auto_revise] scoped edit of tasks/T-NNN.md\n  -> cache pass under SHA-256 digest (<= ticket_max_rounds)`
   },
   {
     file: "harness/git_ops.py", loc: "Python · stdlib", tag: "amber", role: "Git Safety Boundary",
-    summary: "Handles isolated worktrees, branch pushes, protected-path globs, serialized merge locks, rebase + fast-forward merge, and revert.",
+    summary: "Isolated worktrees, PID task & merge locks, protected/visual glob matching, branch pushes, rebase + FF merge, and revert.",
     owns: [
       "Creates `task/<id>` worktrees outside your main checkout and deletes them cleanly after merge",
-      "`push_branch()` pushes `task/<id>` with `--force-with-lease` when `[pr].enabled = true`",
-      "`merge_lock()` serializes rebase -> post-rebase verify -> fast-forward; `match_protected()` guards `[protected].paths`"
+      "`task_lock()` detects stale dead-PID locks for crash recovery; `merge_lock()` serializes rebase -> post-rebase verify -> fast-forward",
+      "`match_protected()` guards `[protected].paths` and `visual_gate_paths`; `push_branch()` uses `--force-with-lease`; `revert_commit()` undoes local merges"
     ],
-    snippet: `ensure_worktree() -> ../<proj>-worktrees/T-001\npush_branch()     -> git push -u origin task/T-001 --force-with-lease\nmatch_protected() -> pauses if protected glob hit\nmerge_lock()      -> serializes rebase + verify + ff`
+    snippet: `ensure_worktree() -> ../<proj>-worktrees/T-001\ntask_lock()       -> .harness/locks/T-001.lock (PID crash check)\nmatch_protected() -> glob match for protected & visual gates\nmerge_lock()      -> serializes rebase + verify + ff-only`
   },
   {
     file: "harness/pr_ops.py", loc: "Python · stdlib", tag: "purple", role: "PR Lifecycle Adapter",
-    summary: "Opt-in GitHub PR lifecycle wrapper over the `gh` CLI (`[pr].enabled = true`; requires one-time `gh auth login`, verified by `harness doctor`).",
+    summary: "Opt-in GitHub PR lifecycle wrapper over the `gh` CLI (`[pr].enabled = true`; verified by `harness doctor`).",
     owns: [
       "`pr_available()` & `pr_auth_status()` check `gh` availability and login state for `harness doctor`",
       "`create_pr()` and `update_pr()` pass `.harness/summaries/<id>.md` directly via `--body-file`",
-      "`mark_pr_ready()` promotes draft PRs after code review passes; `merge_pr()` runs `gh pr merge --<method> [--delete-branch]`"
+      "`mark_pr_ready()` promotes draft PRs after Stage 5 review passes; `merge_pr()` runs `gh pr merge --<method> [--delete-branch]`"
     ],
     snippet: `gh auth status\ngh pr create --base main --head task/T-001 --body-file .harness/summaries/T-001.md --draft\ngh pr edit <url> --body-file .harness/summaries/T-001.md\ngh pr ready <url>\ngh pr merge <url> --squash --delete-branch`
   },
   {
-    file: "harness/loop.py", loc: "Python · stdlib", tag: "blue", role: "Orchestration Engine",
-    summary: "The full ticket review/revise -> build -> batched checks -> cross-model review -> PR summary / PR lifecycle -> merge loop.",
+    file: "harness/eval_gate.py", loc: "Python · stdlib", tag: "good", role: "Deterministic Evals",
+    summary: "Runs repo-defined `[[evals]]` scripts (`HARNESS_EVAL_OUT`), manages suite baselines, and computes eval verdicts.",
     owns: [
-      "`review_ticket()` + `review_and_revise_ticket()` loop up to `ticket_max_rounds`; `tick_once()` auto-advances passing `draft` tasks to `ready` when enabled",
-      "Writes `.harness/summaries/<id>.md`; when `[pr].enabled = true`, opens/updates Draft PR, marks Ready after review, and auto-merges or pauses in `needs-human` with the PR URL",
-      "Enforces cross-model review, blocker-only re-reviews, and post-rebase check re-runs in default local fast-forward mode"
+      "Validates JSON payload (`valid`, `sample_size >= min_samples`, finite metrics, safe artifact paths) and computes `improved | neutral | regressed | invalid-eval | not-comparable | skipped`",
+      "Enforces git ancestry check (`is_ancestor`) before comparing to `.harness/evals/<suite>.baseline.json` so stale baselines never silently corrupt verdicts",
+      "Supports standalone `harness eval --suite <name> [--baseline]`, isolated post-merge `--task <id>` (commit vs parent), and inline Stage 6 probes"
     ],
-    snippet: `1. review_and_revise_ticket() (<= ticket_max_rounds)\n2. build + run_project_checks() -> save_pr_summary()\n3. [if pr.enabled] push_branch + create_pr/update_pr\n4. cross-model review (<= max_rounds) -> [if pr.enabled] mark_pr_ready\n5. protected/auto_merge gate -> gh pr merge OR rebase + ff-merge`
+    snippet: `HARNESS_EVAL_OUT=.harness/runs/T-009/eval-self-probe-01.json\nverdicts: improved | neutral | regressed | invalid-eval | not-comparable\nbaseline: .harness/evals/<suite>.baseline.json\n  advances ONLY on improved OR human-approved regressed/not-comparable`
+  },
+  {
+    file: "harness/ledger.py", loc: "Python · stdlib", tag: "purple", role: "Append-Only Memory",
+    summary: "Model-agnostic append-only JSONL ledger (`ledger.jsonl`) with read-time folding, human quarantine, proposals, and cross-repo rollup.",
+    owns: [
+      "Appends `entry`, `invalidation`, `reflection`, `proposal`, and `proposal_status` records under a file lock (never mutates history in place)",
+      "`fold_ledger()` applies invalidation tombstones so noisy runs never pollute summaries or reflection, and groups recurring issues by `problem_key`",
+      "`promote_proposal()` creates a `draft` (or `--ready`) ticket bounded by `self_improve.max_depth`; `HARNESS_SHARED_LEDGER` rolls up structured-only metrics across repos"
+    ],
+    snippet: `.harness/ledger.jsonl  (append-only JSONL)\n  kind: entry | invalidation | reflection | proposal | proposal_status\nharness ledger invalidate L-007 --reason "CI runner flake"\nharness ledger promote P-004   # creates draft ticket (never auto-ready)`
+  },
+  {
+    file: "harness/reflect.py", loc: "Python · stdlib", tag: "purple", role: "Async Reflector",
+    summary: "Deterministic post-merge telemetry rollup and asynchronous read-only Reflector for recurring failure patterns.",
+    owns: [
+      "`record_merged_task_ledger()` folds `events.jsonl` build/review/eval durations, cost, builder/reviewer identity, and `## Eval Plan` hypothesis into a ledger entry",
+      "`needs_reflection_signal()` deterministically flags entries with eval regressions, invalid evals, or `review_rounds >= reflect_on_review_rounds`",
+      "`run_reflect()` invokes a read-only reflector asynchronously (`harness ledger reflect`) to assign `problem_key`s and draft bounded improvement proposals"
+    ],
+    snippet: `Stage 6 merge -> record_merged_task_ledger() (deterministic, zero LLM)\n  flagged if: regressed | invalid-eval | review_rounds >= N\n$ harness ledger reflect\n  read-only analysis -> problem_key + optional proposal (mode=propose|draft)`
+  },
+  {
+    file: "harness/loop.py", loc: "Python · stdlib", tag: "blue", role: "Orchestration Engine",
+    summary: "Drives the 6-stage loop: `run_task()`, `land_task()`, `approve_task()`, `request_changes()`, crash recovery, and `tick_once()`.",
+    owns: [
+      "Orchestrates build attempts, batched `continue_on_fail` checks, PR lifecycle, cross-model code review (blocker-only rounds), inline evals, and all 7 human gates",
+      "`land_task()` enters an existing committed worktree directly at Stage 4; `request_changes()` records `human_feedback` and routes back to Stage 3",
+      "`tick_once()` recovers crashed dead-PID worker locks into `needs-human` (`infra`), optionally auto-revises drafts, and runs `ready` tasks up to `loop.concurrency`"
+    ],
+    snippet: `1. draft -> 2. ticket_review (opt) -> 3. build (worktree + routing)\n4. checks + summary + Draft PR (task land enters here)\n5. cross-model code review (dynamic require_different)\n6. inline eval + 7 gates -> rebase/FF or gh pr merge -> ledger`
   },
   {
     file: "harness/board.py", loc: "Python · stdlib", tag: "blue", role: "Mission Control API",
-    summary: "Zero-dependency localhost HTTP server (`127.0.0.1:8765`) serving overview JSON, diffs, PR summaries, artifacts, and safe POST actions.",
+    summary: "Zero-dependency localhost HTTP server (`127.0.0.1:8765`) serving overview snapshots, diffs, PR summaries, artifacts, ledger, and safe POST actions.",
     owns: [
-      "GET `/api/overview` (including `project.require_ticket_review` & `project.pr_enabled`), `/api/task/<id>/diff` (including `summary`), and allowlisted artifacts",
-      "POST `/api/task/<id>/approve` merges via `pr_ops.merge_pr()` when PR-backed, or local fast-forward otherwise",
+      "GET `/api/overview` (tasks, runners, tiers, checks, events, mtime-cached `ledger`), `/api/task/<id>/diff` (diff + summary + artifacts), and allowlisted media artifacts",
+      "POST actions: `review-ticket`, `ready`, `run`, `approve`, `request-changes`, `park`, `revert`, `pause`, plus ledger `proposals/<id>/promote|dismiss` and `<id>/invalidate`",
       "Strict same-origin `Origin` header check refuses cross-site or forged POSTs (HTTP 403)"
     ],
-    snippet: `GET  /api/overview                 -> live snapshot + pr_enabled\nGET  /api/task/T-001/diff          -> diff + PR summary + artifacts\nPOST /api/task/T-001/review-ticket -> pre-build spec check\nPOST /api/task/T-001/approve       -> merge PR (or ff) + clean`
+    snippet: `GET  /api/overview                      -> snapshot + ledger + events\nGET  /api/task/T-001/diff               -> diff + summary + artifacts\nPOST /api/task/T-001/request-changes    -> feedback -> Stage 3\nPOST /api/task/T-001/approve            -> merge PR or FF + clean\nPOST /api/ledger/proposals/P-001/promote -> create draft ticket`
   },
   {
     file: "harness/static/index.html", loc: "Single-file UI", tag: "good", role: "3-Page Web UI",
-    summary: "Single-file dark/light responsive dashboard with zero CDN dependencies and XSS-safe rendering.",
+    summary: "Single-file dark/light responsive Mission Control dashboard with zero CDN dependencies and XSS-safe rendering.",
     owns: [
-      "Tab 1 — Mission Control: KPI strip, Needs You queue, brief progress bars, and live pipeline columns",
-      "Tab 2 — Tasks: `Review Ticket` action, ticket badge/findings, safe external `PR #N` link (`^https?://` validated), collapsible two-part PR Summary, diff, and media lightbox",
-      "Tab 3 — System: runner availability, capability tiers, PR automation status (`on`/`off`), protected paths, checks, and recent events"
+      "Tab 1 — Mission Control: KPI strip, Needs You approvals, inline Request Changes feedback, Improvement Proposals (Promote / Dismiss), and pause toggle",
+      "Tab 2 — Tasks: searchable list, ticket review findings, clickable `PR #N` link, two-part PR summary, syntax-colored diff, and visual Evidence Strip with lightbox",
+      "Tab 3 — System: runner availability, capability tiers, configured checks, recent ledger entries (with Invalidate), and live `events.jsonl` tail"
     ],
-    snippet: `3 pages: [Mission Control]  [Tasks]  [System]\nTask drawer:\n  - Ticket badge + findings card + clickable PR #N link\n  - Two-part PR / Change Summary (collapsible Agent Context)\n  - Syntax-colored diff + full-screen media lightbox`
+    snippet: `3 pages: [Mission Control]  [Tasks]  [System]\nNeeds You drawer:\n  - Approve & Merge  |  Request Changes (feedback + optional rerun)\n  - Improvement Proposals: Promote to Draft / Dismiss\n  - Evidence Strip lightbox + System Ledger Invalidate`
   },
   {
     file: "harness/cli.py", loc: "Python · stdlib", tag: "purple", role: "Human & Automation CLI",
-    summary: "Clean CLI installed on PATH as `harness`.",
+    summary: "Clean CLI installed on PATH as `harness` with `--project <path>` support.",
     owns: [
-      "`init`, `doctor` (checks runners + `gh auth status` when `[pr].enabled`), `status`, `task (new [--review]|list|review [--revise]|ready|approve|park)`",
-      "`task approve` merges PR via `gh pr merge` when PR-backed, or local fast-forward otherwise",
-      "`run <id>`, `tick`, `pause`, `resume`, `revert <id>`, `board`"
+      "Core & triage: `init`, `doctor` (checks runners, tiers, cooldowns, evals, `gh auth`), `status`, `inbox`, `run`, `tick`, `pause`/`resume`, `revert`, `board`",
+      "Task management: `task new|list|show|review|ready|park|approve|land|request-changes`",
+      "Evals & memory: `eval --suite <name> [--baseline|--task]`, `ledger list|summary|invalidate|reflect|proposals|promote|dismiss|shared-summary`"
     ],
-    snippet: `harness doctor                    # checks runners + gh auth status\nharness task new "Add backoff" --review\nharness task review T-001 --revise\nharness run T-001`
+    snippet: `harness doctor\nharness inbox\nharness task show T-001\nharness task request-changes T-001 --feedback "..." --rerun\nharness task land T-001\nharness eval --suite self-probe --baseline\nharness ledger reflect`
   },
   {
-    file: "docs/templates/ & docs/review-rubrics.md", loc: "Markdown docs", tag: "amber", role: "Templates & Rubrics",
-    summary: "Canonical templates and reviewer rubrics shared by humans, builders, ticket reviewers, and code reviewers.",
+    file: "docs/reference.md & docs/lifecycle.svg", loc: "Markdown + SVG", tag: "amber", role: "Canonical Docs",
+    summary: "Technical reference, visual lifecycle diagram, ticket/PR templates, and reviewer rubrics shared by humans and agents.",
     owns: [
-      "`docs/templates/ticket.md` — two-part ticket template, checklist, and filled example",
-      "`docs/templates/pr.md` — two-part PR / change summary template (`.harness/summaries/<id>.md`, also used as `gh --body-file`)",
-      "`docs/review-rubrics.md` — side-by-side Ticket Reviewer vs. Code Reviewer criteria, categories, and verdicts"
+      "`docs/reference.md` — full CLI command/flag matrix, 7 gate reasons (`protected`, `visual`, `manual`, `eval`, `checkout`, `escalation`, `infra`), `harness.toml` schema, and `.harness/` layout",
+      "`docs/lifecycle.svg` — 6-stage core pipeline, Human Decision Gate panel, tier routing, shortcuts, and optional memory loop diagram",
+      "`docs/templates/ticket.md`, `docs/templates/pr.md`, and `docs/review-rubrics.md` — two-part templates and `VERDICT` rubrics"
     ],
-    snippet: `docs/\n  templates/ticket.md   # Human top + collapsible Agent Context\n  templates/pr.md       # .harness/summaries/<id>.md + gh --body-file\n  review-rubrics.md     # VERDICT: PASS | REVISE | FIX`
+    snippet: `docs/\n  reference.md          # CLI, states/gates, harness.toml, .harness/ layout\n  lifecycle.svg         # 6-stage pipeline + gates + memory loop\n  visual-guide.html     # this interactive offline guide\n  templates/ticket.md   # human top + collapsible Agent Context\n  templates/pr.md       # .harness/summaries/<id>.md + gh --body-file\n  review-rubrics.md     # Ticket vs Code Reviewer rubrics`
   },
   {
     file: "tests/", loc: "Pytest suite", tag: "good", role: "End-to-End Test Suite",
-    summary: "Fast tests (`test_harness.py`, `test_workflow_v2.py`, `test_board_ui.py`, `test_pr_lifecycle.py`) using temp git repos and mock CLIs — zero LLM or network spend.",
+    summary: "13 fast test modules using temp git repos and the `shell` mock runner — zero LLM or network spend.",
     owns: [
-      "Verifies argv building for all built-in runners, Claude JSON cost unwrapping, and template validation",
-      "Tests ticket review & auto-revise loop, `tick` advancement, PR summary writing, and full mock-`gh` PR lifecycle (draft -> edit -> ready -> merge / needs-human)",
-      "Starts a real HTTP board server to test `/api/overview`, diff + PR summary serving, `PR #N` XSS safety, PR-backed approve, and same-origin 403 guard"
+      "Core loop, git ops, runners (`--permission-mode auto`), onboarding (`init`/`doctor`), and audit/security fixes",
+      "Multi-runner tier routing (`alternate`, quota failover, cooldowns, dynamic `require_different`), decision cards (`inbox`/`task show`), and `request-changes` / `task land`",
+      "Deterministic eval gate & baselines, append-only ledger/reflect/proposals, opt-in mock-`gh` PR lifecycle, and live HTTP board UI & 403 CSRF guard"
     ],
-    snippet: `$ pytest -q\ntests/test_harness.py       # core loop, git, runners, board\ntests/test_workflow_v2.py   # ticket revise loop + PR summaries\ntests/test_pr_lifecycle.py  # opt-in gh PR draft -> ready -> merge\ntests/test_board_ui.py      # board API + UI summary/PR links`
+    snippet: `$ python -m pytest -q\ntest_harness.py        test_workflow_v2.py    test_pr_lifecycle.py\ntest_board_ui.py       test_decision_cards.py test_routing.py\ntest_eval_gate.py      test_eval_loop.py      test_eval_phase2.py\ntest_ledger.py         test_ledger_board.py   test_onboarding.py\ntest_audit_fixes.py`
   }
 ];
 
 const COMMANDS = [
-  { title: "Onboard any git repo", note: "Generates a starter harness.toml in the target folder", cmd: "harness init" },
-  { title: "Check health & runners", note: "Verifies harness.toml, focus branch, and available CLIs on PATH", cmd: "harness doctor" },
-  { title: "Open Mission Control", note: "Starts the 3-page dashboard at http://127.0.0.1:8765/", cmd: "harness board" },
+  { title: "Onboard any git repo", note: "Generates a starter harness.toml and flags setup gaps", cmd: "harness init" },
+  { title: "Check health, runners & cooldowns", note: "Verifies git, .gitignore, docs, runners, tiers, active cooldowns, evals, and gh auth", cmd: "harness doctor" },
+  { title: "Open Mission Control", note: "Starts the 3-page localhost dashboard at http://127.0.0.1:8765/", cmd: "harness board" },
+  { title: "Triage human decisions (Inbox)", note: "Plain-English decision cards for needs-human & draft tasks grouped by brief", cmd: "harness inbox" },
+  { title: "Inspect full decision card", note: "Shows Done when, dependencies, checks, review/eval status, diff stat & links", cmd: "harness task show T-001" },
   { title: "Create & review a task", note: "Scaffolds the two-part ticket template and runs ticket review immediately", cmd: 'harness task new "Add retry backoff" --brief B-001 --review' },
   { title: "Review & auto-revise ticket", note: "Runs template check + read-only codebase review, looping revisions up to ticket_max_rounds", cmd: "harness task review T-001 --revise" },
-  { title: "Run one task end-to-end", note: "Worktree → build → checks → cross-model review → PR summary → merge", cmd: "harness run T-001" },
-  { title: "Approve a protected task", note: "Rebases, merges, and deletes worktree after you inspect the PR summary and diff", cmd: "harness task approve T-001" },
-  { title: "Undo any merged task", note: "Creates a clean git revert commit on your focus branch", cmd: "harness revert T-001" }
+  { title: "Run one task end-to-end", note: "Worktree → build → checks → cross-model review → inline eval → merge", cmd: "harness run T-001" },
+  { title: "Request changes from a gate", note: "Appends human feedback, moves task back to ready, and optionally reruns Stage 3", cmd: 'harness task request-changes T-001 --feedback "Handle zero delay" --rerun' },
+  { title: "Land an existing worktree", note: "Resumes an already-committed worktree directly at Stage 4 (checks → review → merge)", cmd: "harness task land T-001" },
+  { title: "Approve a gated task", note: "Merges (FF or gh PR) and re-anchors eval baseline for approved regressed/not-comparable", cmd: "harness task approve T-001" },
+  { title: "Run eval & save baseline", note: "Runs a configured [[evals]] suite on a clean tree and records its baseline JSON", cmd: "harness eval --suite self-probe --baseline" },
+  { title: "Reflect on flagged ledger runs", note: "Classifies flagged regressions/retries into recurring problem_keys & proposals", cmd: "harness ledger reflect" },
+  { title: "Review & promote proposals", note: "Inspect open improvement proposals and promote one into a draft ticket", cmd: "harness ledger proposals && harness ledger promote P-001" },
+  { title: "Undo any locally merged task", note: "Creates a clean git revert commit on focus_branch and moves task to parked", cmd: "harness revert T-001" }
 ];
 
 // Theme toggle
@@ -810,14 +1056,17 @@ function renderSim() {
   const visited = new Set(steps.slice(0, curStep).map(x => x.stage));
   document.querySelectorAll(".stage").forEach(el => {
     const idx = Number(el.dataset.idx);
-    el.className = "stage";
+    const opt = idx === 1 ? " is-opt" : "";
+    el.className = "stage" + opt;
     if (idx === s.stage) el.classList.add(s.state);
     else if (visited.has(idx)) el.classList.add("is-done");
   });
+  document.getElementById("auxGate").className = "aux-card" + (s.aux === "gate" ? " is-gate-active" : "");
+  document.getElementById("auxMemory").className = "aux-card" + (s.aux === "memory" ? " is-memory-active" : "");
   document.getElementById("stepBadge").textContent = `Step ${curStep + 1} of ${steps.length}`;
   document.getElementById("stepTitle").textContent = s.title;
   document.getElementById("stepDesc").textContent = s.desc;
-  document.getElementById("stepRule").innerHTML = `<strong>Why it's built this way:</strong> ${s.rule}`;
+  document.getElementById("stepRule").innerHTML = `<strong>Why it's built this way:</strong> ${escHtml(s.rule)}`;
   document.getElementById("stepLog").textContent = s.log;
 }
 
@@ -847,8 +1096,13 @@ document.getElementById("autoPlay").onclick = () => {
     const n = SCENARIOS[curSim].length;
     if (curStep + 1 >= n) { stopPlay(); return; }
     curStep++; renderSim();
-  }, 2200);
+  }, 2400);
 };
+
+// Escape helper
+function escHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 
 // Module Explorer
 let selMod = 0;
@@ -856,38 +1110,38 @@ function renderModules() {
   const list = document.getElementById("modList");
   list.innerHTML = MODULES.map((m, i) => `
     <div class="mod-item ${i === selMod ? "selected" : ""}" data-mod="${i}">
-      <span class="pill ${m.tag}">${m.role}</span>
-      <code>${m.file}</code>
-      <span class="loc">${m.loc}</span>
+      <span class="pill ${m.tag}">${escHtml(m.role)}</span>
+      <code>${escHtml(m.file)}</code>
+      <span class="loc">${escHtml(m.loc)}</span>
     </div>`).join("");
   list.querySelectorAll(".mod-item").forEach(el => el.onclick = () => {
     selMod = Number(el.dataset.mod); renderModules();
   });
   const m = MODULES[selMod];
   document.getElementById("modDetail").innerHTML = `
-    <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
-      <span class="pill ${m.tag}">${m.role}</span>
-      <code style="font-size:15px; font-weight:700">${m.file}</code>
-      <span style="margin-left:auto; color:var(--muted); font-size:12.5px">${m.loc}</span>
+    <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap">
+      <span class="pill ${m.tag}">${escHtml(m.role)}</span>
+      <code style="font-size:15px; font-weight:700">${escHtml(m.file)}</code>
+      <span style="margin-left:auto; color:var(--muted); font-size:12.5px">${escHtml(m.loc)}</span>
     </div>
-    <p style="margin:0 0 12px; color:var(--muted)">${m.summary}</p>
+    <p style="margin:0 0 12px; color:var(--muted)">${escHtml(m.summary)}</p>
     <strong style="font-size:13px">What it owns:</strong>
     <ul style="margin:6px 0 12px; padding-left:18px; color:var(--text); font-size:13.5px">
-      ${m.owns.map(o => `<li style="margin-bottom:4px">${o}</li>`).join("")}
+      ${m.owns.map(o => `<li style="margin-bottom:4px">${escHtml(o)}</li>`).join("")}
     </ul>
     <strong style="font-size:13px">At a glance:</strong>
-    <pre>${m.snippet.replace(/</g, "&lt;")}</pre>`;
+    <pre>${escHtml(m.snippet)}</pre>`;
 }
 
 // Commands
 document.getElementById("cmdGrid").innerHTML = COMMANDS.map((c, i) => `
   <div class="cmd-card">
     <div class="cmd-top">
-      <strong style="font-size:14px">${c.title}</strong>
+      <strong style="font-size:14px">${escHtml(c.title)}</strong>
       <button class="btn" data-copy="${i}" style="padding:4px 9px; font-size:11.5px">Copy</button>
     </div>
-    <div style="font-size:12.5px; color:var(--muted)">${c.note}</div>
-    <div class="cmd-code">${c.cmd}</div>
+    <div style="font-size:12.5px; color:var(--muted)">${escHtml(c.note)}</div>
+    <div class="cmd-code">${escHtml(c.cmd)}</div>
   </div>`).join("");
 
 document.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => {
