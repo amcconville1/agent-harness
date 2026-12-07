@@ -25,9 +25,10 @@ Like the [ticket template](ticket.md), it uses a **two-part layout**:
 ## Verification
 - Checks (<passed>/<total> passed): `<name>` PASS (<duration>s), ...
 - Code review: PASS after <rounds> round(s) by `<runner>:<model>`.
+- Eval (`<suite>`): <verdict> — <summary> *(included when an inline eval ran)*
 
 ## Human review notes
-- Touches protected paths: `<paths>` (approve via Mission Control or `harness task approve <id>`), or merged `<short-sha>` onto `<focus_branch>`, or no protected paths touched.
+- Touches protected paths: `<paths>` (approve via Mission Control or `harness task approve <id>`), touches visual/feel paths: `<paths>`, eval `<suite>` `<verdict>` (`regressed` / `invalid-eval` / `not-comparable`), merged `<short-sha>` onto `<focus_branch>`, or no protected paths touched.
 
 <details><summary>Agent Context</summary>
 
@@ -47,6 +48,7 @@ Like the [ticket template](ticket.md), it uses a **two-part layout**:
 - Status: `<status>`
 - Branch: `task/<id>` -> `<focus_branch>`
 - Landed commit: `<sha or pending>`
+- PR: `<pr-url>` (#<number>) *(included when `[pr].enabled = true` and a PR exists)*
 - Builder: `<runner>:<model>`
 - Reviewer: `<runner>:<model>`
 - Attempts: `<n>` | Review rounds: `<r>` | Cost: `$<usd>`

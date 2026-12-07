@@ -54,13 +54,15 @@ checks = []
 | `id` | Yes | Unique task ID (`T-001`, `T-002`, …); defaults to filename stem. |
 | `title` | Yes | Short imperative description (must be non-blank and not equal to `id`). |
 | `brief` | No | Optional parent milestone/brief grouping (e.g. `B-001`). |
+| `human_gate` | No | Optional forced Stage 6 human gate: `"visual"`, `"manual"`, or `true` (maps to `"visual"`). Settable via `--human-gate`. |
+| `eval` | No | Optional `[[evals]]` suite name or `"none"` (validated against configured suites during template check). Settable via `--eval`. |
 | `depends_on` | No | Task IDs that must reach `done` before `harness tick` picks this task up. |
 | `checks` | No | Extra shell commands run in addition to `[[checks]]` in `harness.toml`. |
 
 ### Template validation & review digest
 
-- **Fast deterministic check (`validate_task_template`)** runs before any LLM token is spent: it requires a non-blank title, non-empty `## Source`, `## Done when`, `## Out of scope`, and `## Files to read` sections, zero untouched template placeholders, and at least one checklist item under `## Done when`.
-- **Automatic invalidation:** `harness` hashes the frontmatter and body (`SHA-256`). Editing the ticket invalidates any previous `VERDICT: PASS` ticket review until re-reviewed.
+- **Fast deterministic check (`validate_task_template`)** runs before any LLM token is spent: it requires a non-blank title, non-empty `## Source`, `## Done when`, `## Out of scope`, and `## Files to read` sections, zero untouched template placeholders, and at least one checklist item under `## Done when`. It also validates any non-`"none"` `eval` frontmatter value against configured `[[evals]]` suites, and when `[eval].require_eval_plan = true`, requires a non-empty `## Eval Plan` section with zero untouched Eval Plan placeholders.
+- **Automatic invalidation:** `harness` hashes the frontmatter (including `human_gate` and `eval`) and body (`SHA-256`). Editing the ticket invalidates any previous `VERDICT: PASS` ticket review until re-reviewed.
 
 ---
 

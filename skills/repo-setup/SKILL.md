@@ -18,7 +18,8 @@ harness init
 ## 2. Match `[tiers.*]` to Installed CLIs
 Run `harness doctor` to see which runners (`claude`, `gemini`, `codex`, `cursor`) report `OK` and surface any setup warnings.
 - `harness init` starts with `gemini` + `claude` defaults — update `[tiers.build]`, `[tiers.review]`, and `[tiers.fast]` to CLIs that report `OK` (optional `[tiers.eval]` is only for `harness ledger reflect`, which otherwise falls back to `review`/`fast`).
-- With `[review].require_different = true` (default), `build` and `review` must use a different `(runner, model)` pair (two different CLIs, or two different models on the same CLI).
+- For multi-runner pools or quota resilience, add `fallbacks = [{ runner = "...", model = "..." }]` and optionally `strategy = "alternate"` on any tier (quota hits automatically record cooldowns in `.harness/cooldowns.json` and fail over).
+- With `[review].require_different = true` (default), every `[tiers.build]` candidate needs at least one distinct `(runner, model)` candidate in `[tiers.review]` (two different CLIs, or two different models on the same CLI).
 
 ## 3. Configure Checks, Protected Paths & Commit Setup
 - Inspect build/test configs and CI workflows to replace or extend `[[checks]]` with fast, deterministic commands (tests, typecheck, lint), then **run each command locally** to confirm it passes on a clean tree.
@@ -43,5 +44,5 @@ harness task new "Small scoped task"
 harness task ready T-001
 harness run T-001
 ```
-- Approve paused gates via Mission Control (`harness board`, port set by `[board].port`, or `harness --project <path> board`) or `harness task approve <id>`.
+- Triage paused gates and drafts from the terminal with `harness inbox` and `harness task show <id>`, or approve via Mission Control (`harness board`, port set by `[board].port`, or `harness --project <path> board`) or `harness task approve <id>`.
 - After a merge triggers reflection (eval regression or `>= reflect_on_review_rounds`), run `harness ledger reflect`, then inspect proposals with `harness ledger proposals` or Mission Control.
