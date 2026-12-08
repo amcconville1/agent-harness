@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 
 from .config import CheckSpec, HarnessConfig, TierTarget
-from .eval_gate import maybe_advance_baseline, rerun_inline_eval_after_rebase, run_inline_eval
+from .eval_gate import find_inline_eval, maybe_advance_baseline, rerun_inline_eval_after_rebase, run_inline_eval
 from .git_ops import (
     GitError,
     changed_files,
@@ -152,6 +152,28 @@ def _pick_tier(cfg: HarnessConfig, name: str) -> TierTarget:
     raise ValueError(f"Missing [tiers.{name}] in harness.toml")
 
 
+def _format_gate_lines(cfg: HarnessConfig, task: Task) -> list[str]:
+    """Render enabled check commands and optional inline eval gate for builder prompts."""
+    repo_checks = [c for c in cfg.checks if not c.gpu or cfg.gpu_checks_enabled]
+    names = [c.name for c in repo_checks] + [f"task-check-{i}" for i in range(1, len(task.checks) + 1)]
+    lines = [f"- Automated checks that must pass: {', '.join(names) or '(none)'}."]
+    for c in repo_checks:
+        cwd_note = f" (cwd={c.cwd})" if c.cwd and c.cwd != "." else ""
+        lines.append(f"  - {c.name}{cwd_note}: {c.command}")
+    for i, cmd in enumerate(task.checks, 1):
+        lines.append(f"  - task-check-{i}: {cmd}")
+    ev = find_inline_eval(cfg)
+    if ev is not None and (not ev.gpu or cfg.gpu_checks_enabled):
+        cwd_note = f" (cwd={ev.cwd})" if ev.cwd and ev.cwd != "." else ""
+        metrics = ", ".join(f"{k} {m.direction}±{m.tolerance:g}" for k, m in ev.metrics.items())
+        metric_note = f"; metrics: {metrics}" if metrics else ""
+        lines.append(
+            f"- Inline eval gate `{ev.name}`{cwd_note}: `{ev.command}` "
+            f"(writes JSON to `$HARNESS_EVAL_OUT`{metric_note})."
+        )
+    return lines
+
+
 def _build_prompt(
     cfg: HarnessConfig,
     task: Task,
@@ -160,9 +182,6 @@ def _build_prompt(
     human_feedback: list[str] | None = None,
 ) -> str:
     docs = ", ".join(cfg.docs) if cfg.docs else "AGENTS.md"
-    enabled_checks = [c.name for c in cfg.checks if not c.gpu or cfg.gpu_checks_enabled]
-    if task.checks:
-        enabled_checks.extend(f"task-check-{i}" for i in range(1, len(task.checks) + 1))
     parts = [
         f"You are working on task {task.id}: {task.title}",
         f"Project: {cfg.project_name} (read {docs} first).",
@@ -172,8 +191,7 @@ def _build_prompt(
         "",
         "## Guardrails",
         "- Keep changes minimal, simple, and test-first (add/update tests for behavior changes).",
-        f"- Automated checks that must pass: {', '.join(enabled_checks) or '(none)'}.",
-        *(f"  - task-check-{i}: {cmd}" for i, cmd in enumerate(task.checks, 1)),
+        *_format_gate_lines(cfg, task),
         f"- Protected paths (avoid unless required): {', '.join(cfg.protected) or '(none)'}.",
         "- Commit your green changes on this task branch before exiting (no AI co-author lines).",
     ]
