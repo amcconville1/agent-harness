@@ -143,6 +143,17 @@ def problem_index(folded: dict) -> list[tuple[str, str]]:
     return [(p["problem_key"], p["title"]) for p in folded["problems"].values()]
 
 
+def dismissed_proposals(folded: dict, *, limit: int = 10) -> list[dict]:
+    """Return up to `limit` most recent dismissed proposals as a negative buffer."""
+    if limit <= 0:
+        return []
+    return [
+        {"id": str(p.get("id", "")), "problem_key": str(p.get("problem_key", "")), "title": str(p.get("title", "")), "dismiss_reason": str(p.get("dismiss_reason", ""))}
+        for p in reversed(folded.get("proposals") or [])
+        if p.get("status") == "dismissed"
+    ][:limit]
+
+
 def append_entry(ledger_path: Path, entry: dict) -> str | None:
     """Atomically allocate an ID and append a deduped ledger entry under file_lock (C7)."""
     lock_path = ledger_path.with_suffix(".lock")

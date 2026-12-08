@@ -9,47 +9,102 @@ import re
 from .config import HarnessConfig, TierTarget
 from .git_ops import GitError, repo_snapshot
 from .ledger import (
-    append_entry,
-    append_proposal,
-    append_reflection,
-    append_shared_entry,
-    append_shared_reflection,
-    fold_ledger,
-    problem_index,
-    promote_proposal,
-    read_records,
+    append_entry, append_proposal, append_reflection, append_shared_entry, append_shared_reflection,
+    dismissed_proposals, fold_ledger, problem_index, promote_proposal, read_records,
 )
 from .routing import run_tier
 from .runners import run_agent
 from .tasks import TaskState, extract_eval_hypothesis, list_tasks, load_state, log_event, save_run_log
 
 
+_REDACT_PATTERNS = (
+    re.compile(r"Traceback \(most recent call last\):[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*(?:\r?\n\S*Error[^\r\n]*)?"),
+    re.compile(r"\bAssertionError\b(?::[^;\r\n]*|\([^)\r\n]*\))?"),
+    re.compile(r"\bassert(?:\s+[^;\r\n]+|\([^)\r\n]*\))"),
+    re.compile(r"""\b[rR](?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""),
+    re.compile(r"\(\?[imsx-]+(?::[^)\r\n]*)?\)\S*"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{4,}|gh[pousr]_[A-Za-z0-9_]{4,}|AIza[A-Za-z0-9_-]{4,})"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}"),
+    re.compile(r"""(?i)\b(?:api_?key|token)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)"""),
+)
+
+
+def sanitize_feedback_text(text: str, *, max_len: int = 240) -> str:
+    """Strip inline regexes, assertions/tracebacks, and secret-shaped tokens; normalize whitespace."""
+    s = str(text or "")
+    for pat in _REDACT_PATTERNS:
+        s = pat.sub("[redacted]", s)
+    return " ".join(s.split())[: max(0, max_len)].rstrip()
+
+
+def _iter_task_events(events_path: Path, task_id: str):
+    if not events_path.is_file():
+        return
+    for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict) and ev.get("task") == task_id:
+            yield ev
+
+
+def _dedup_sanitized(items: list, limit: int) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        s = sanitize_feedback_text(str(raw))
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def extract_contrast_digest(events_path: Path, st: TaskState) -> dict:
+    """Build a sanitized failure-to-pass contrast digest from events.jsonl and TaskState."""
+    failed_checks: set[str] = set()
+    raw_blockers: list[str] = []
+    ev_feedback: list[str] = []
+    for ev in _iter_task_events(events_path, st.id):
+        kind = ev.get("kind")
+        if kind in ("checks.end", "checks.post_rebase") and isinstance(ev.get("steps"), list):
+            for step in ev["steps"]:
+                if isinstance(step, dict) and step.get("ok") is False and (name := str(step.get("name") or "").strip()):
+                    failed_checks.add(name)
+        elif kind == "review.end" and ev.get("passed") is False and isinstance(ev.get("findings"), list):
+            raw_blockers.extend(str(f) for f in ev["findings"])
+        elif kind == "task.changes_requested" and ev.get("feedback"):
+            ev_feedback.append(str(ev["feedback"]))
+    human_feedback = _dedup_sanitized(list(st.human_feedback) if st.human_feedback else ev_feedback, 5)
+    return {
+        "failed_checks": sorted(failed_checks),
+        "review_blockers": _dedup_sanitized(raw_blockers, 6),
+        "human_feedback": human_feedback,
+        "recovered": {"build_retried": st.attempts >= 2, "review_retried": st.review_rounds >= 2, "human_corrected": bool(human_feedback)},
+    }
+
+
 def rollup_task_telemetry(events_path: Path, st: TaskState) -> tuple[list[dict], dict]:
     """Fold eval.end attempts and deterministic process KPIs for one task from events.jsonl."""
     eval_attempts: list[dict] = []
     wall_s = 0.0
-    if events_path.is_file():
-        for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if ev.get("task") != st.id:
-                continue
-            kind = ev.get("kind")
-            if kind in ("build.end", "review.end", "eval.end"):
-                wall_s += float(ev.get("duration_s") or 0.0)
-            if kind == "eval.end":
-                eval_attempts.append(
-                    {
-                        "attempt": int(ev.get("attempt") or 0),
-                        "suite": str(ev.get("suite") or ""),
-                        "verdict": str(ev.get("verdict") or ""),
-                        "metrics": ev.get("metrics") or {},
-                        "commit": str(ev.get("commit") or ""),
-                        "duration_s": float(ev.get("duration_s") or 0.0),
-                    }
-                )
+    for ev in _iter_task_events(events_path, st.id):
+        kind = ev.get("kind")
+        if kind in ("build.end", "review.end", "eval.end"):
+            wall_s += float(ev.get("duration_s") or 0.0)
+        if kind == "eval.end":
+            eval_attempts.append(
+                {
+                    "attempt": int(ev.get("attempt") or 0),
+                    "suite": str(ev.get("suite") or ""),
+                    "verdict": str(ev.get("verdict") or ""),
+                    "metrics": ev.get("metrics") or {},
+                    "commit": str(ev.get("commit") or ""),
+                    "duration_s": float(ev.get("duration_s") or 0.0),
+                }
+            )
     process = {
         "build_attempts": st.attempts,
         "review_rounds": st.review_rounds,
@@ -63,11 +118,13 @@ def rollup_task_telemetry(events_path: Path, st: TaskState) -> tuple[list[dict],
 
 def needs_reflection_signal(cfg: HarnessConfig, st: TaskState, eval_attempts: list[dict]) -> bool:
     """Strictly deterministic reflection signal (D6, D8)."""
-    if st.eval_verdict in ("regressed", "invalid-eval"):
-        return True
-    if any(a.get("verdict") in ("regressed", "invalid-eval") for a in eval_attempts):
-        return True
-    return st.review_rounds >= cfg.ledger_reflect_on_review_rounds
+    return (
+        st.eval_verdict in ("regressed", "invalid-eval")
+        or any(a.get("verdict") in ("regressed", "invalid-eval") for a in eval_attempts)
+        or st.attempts >= 2
+        or bool(st.human_feedback)
+        or st.review_rounds >= cfg.ledger_reflect_on_review_rounds
+    )
 
 
 def record_merged_task_ledger(cfg: HarnessConfig, st: TaskState, *, landed_commit: str = "") -> str | None:
@@ -75,7 +132,9 @@ def record_merged_task_ledger(cfg: HarnessConfig, st: TaskState, *, landed_commi
     if not cfg.ledger_enabled:
         return None
     try:
-        eval_attempts, process = rollup_task_telemetry(cfg.state_path / "events.jsonl", st)
+        events_path = cfg.state_path / "events.jsonl"
+        eval_attempts, process = rollup_task_telemetry(events_path, st)
+        contrast = extract_contrast_digest(events_path, st)
         eval_commit = eval_attempts[-1]["commit"] if eval_attempts else ""
         merge_ref = landed_commit or st.landed_commit or st.pr_url
         task_obj = next((t for t in list_tasks(cfg.tasks_path) if t.id == st.id), None)
@@ -92,16 +151,12 @@ def record_merged_task_ledger(cfg: HarnessConfig, st: TaskState, *, landed_commi
             "metrics": eval_attempts[-1]["metrics"] if eval_attempts else {},
             "attempts": eval_attempts,
             "process": process,
+            "contrast": contrast,
             "needs_reflection": needs_reflection_signal(cfg, st, eval_attempts),
         }
         eid = append_entry(cfg.resolved_ledger_path, entry)
         if eid is not None:
-            append_shared_entry(
-                cfg.project_name,
-                verdict=entry["verdict"],
-                process=process,
-                needs_reflection=entry["needs_reflection"],
-            )
+            append_shared_entry(cfg.project_name, verdict=entry["verdict"], process=process, needs_reflection=entry["needs_reflection"])
         return eid
     except Exception as exc:  # noqa: BLE001 — never fail a completed merge (D7)
         log_event(cfg.state_path, "ledger.error", task=st.id, error=str(exc)[:240])
@@ -136,14 +191,27 @@ def _pick_reflect_tier(cfg: HarnessConfig) -> TierTarget:
     return TierTarget(cands[0].runner, cands[0].model, fallbacks=tuple(cands[1:]))
 
 
-def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]]) -> str:
+def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]], dismissed: list[dict] | tuple[dict, ...] = ()) -> str:
     key_lines = "\n".join(f"- `{k}`: {t}" for k, t in keys) or "- (none yet)"
+    payload = {k: entry.get(k) for k in ("task_id", "suite", "verdict", "predicted_outcome", "attempts", "process")}
+    if isinstance(entry.get("contrast"), dict):
+        payload["contrast"] = entry["contrast"]
+    dismissed_block = ""
+    if dismissed:
+        d_lines = [
+            f"- `{d.get('problem_key', '')}` ({d.get('id', '')}): {d.get('title', '')}"
+            + (f" — reason: {d['dismiss_reason']}" if d.get("dismiss_reason") else "")
+            for d in dismissed
+        ]
+        dismissed_block = "## Previously Dismissed Proposals (Do NOT re-propose)\n" + "\n".join(d_lines) + "\n\n"
     return (
         f"Reflect on merged task {entry.get('task_id')} (ledger {entry.get('id')}) for project {cfg.project_name}.\n"
         "You are read-only. Do NOT edit files or commit.\n"
-        "Pick an existing `problem_key` from the list below if this matches, or declare a new `area/slug` key.\n\n"
+        "Pick an existing `problem_key` from the list below if this matches, or declare a new `area/slug` key.\n"
+        "Use `contrast` (if present) to infer general, reusable root causes rather than echoing raw assertions or one-off specifics.\n\n"
         f"## Existing problem_keys\n{key_lines}\n\n"
-        f"## Entry Data\n```json\n{json.dumps({k: entry.get(k) for k in ('task_id', 'suite', 'verdict', 'predicted_outcome', 'attempts', 'process')}, indent=2)}\n```\n\n"
+        f"{dismissed_block}"
+        f"## Entry Data\n```json\n{json.dumps(payload, indent=2)}\n```\n\n"
         "Output a single JSON object with keys: "
         "`problem_key` (string `area/slug`), `title` (short 1-line problem summary), "
         "`rationale` (why the issue occurred or was fixed), `observed` (concise outcome summary), "
@@ -157,6 +225,7 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
     folded = fold_ledger(read_records(ledger_path))
     pending = folded["pending_reflection"]
     keys = problem_index(folded)
+    dismissed = dismissed_proposals(folded)
     ok_count = 0
     err_count = 0
 
@@ -165,7 +234,7 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
         tier = _pick_reflect_tier(cfg)
         cand_ex = (b_run, b_mod) if (cfg.review_require_different and b_mod) else None
         exclude = cand_ex if (cand_ex and any((c.runner, c.model) != cand_ex for c in tier.candidates)) else None
-        prompt = _reflect_prompt(cfg, entry, keys)
+        prompt = _reflect_prompt(cfg, entry, keys, dismissed)
         try:
             before = repo_snapshot(cfg.root)
         except GitError:
@@ -193,33 +262,20 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
             err_count += 1
             continue
         title = str(parsed.get("title", "")).strip()
-        append_reflection(
-            ledger_path,
-            entry["id"],
-            {
-                "problem_key": pkey,
-                "title": title,
-                "rationale": str(parsed.get("rationale", "")).strip(),
-                "observed": str(parsed.get("observed", "")).strip(),
-                "model": f"{res.runner}:{res.model}",
-            },
-        )
+        append_reflection(ledger_path, entry["id"], {
+            "problem_key": pkey, "title": title, "rationale": str(parsed.get("rationale", "")).strip(),
+            "observed": str(parsed.get("observed", "")).strip(), "model": f"{res.runner}:{res.model}",
+        })
         append_shared_reflection(cfg.project_name, problem_key=pkey, model=f"{res.runner}:{res.model}")
         prop = parsed.get("proposal")
         task_id = str(entry.get("task_id", ""))
         parent_depth = load_state(cfg.state_path, task_id).eval_depth if task_id else 0
         if cfg.self_improve_mode != "off" and isinstance(prop, dict) and prop.get("title") and parent_depth < cfg.self_improve_max_depth:
-            pid = append_proposal(
-                ledger_path,
-                {
-                    "problem_key": pkey,
-                    "title": str(prop["title"]).strip(),
-                    "rationale": str(prop.get("rationale", "")).strip(),
-                    "done_when": [str(x) for x in (prop.get("done_when") or []) if str(x).strip()],
-                    "source_entry_id": entry["id"],
-                    "eval_depth": parent_depth,
-                },
-            )
+            pid = append_proposal(ledger_path, {
+                "problem_key": pkey, "title": str(prop["title"]).strip(), "rationale": str(prop.get("rationale", "")).strip(),
+                "done_when": [str(x) for x in (prop.get("done_when") or []) if str(x).strip()],
+                "source_entry_id": entry["id"], "eval_depth": parent_depth,
+            })
             if cfg.self_improve_mode == "draft":
                 promote_proposal(cfg, pid, ready=False)
         if not any(k == pkey for k, _ in keys):
