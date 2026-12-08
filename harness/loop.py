@@ -180,11 +180,22 @@ def _build_prompt(
     feedback: str = "",
     *,
     human_feedback: list[str] | None = None,
+    attempt: int = 1,
+    build_failures: int = 0,
+    review_rounds: int = 0,
+    elapsed_s: float = 0.0,
 ) -> str:
     docs = ", ".join(cfg.docs) if cfg.docs else "AGENTS.md"
+    warn = " — FINAL attempt before human escalation" if build_failures + 1 >= cfg.build_max_attempts else ""
+    meter = (
+        f"Runtime meter: build attempt {attempt} (failure budget {build_failures + 1}/{cfg.build_max_attempts})"
+        f" | review rounds {review_rounds}/{cfg.review_max_rounds}"
+        f" | step timeout {cfg.agent_timeout_s}s | prior elapsed {max(0.0, elapsed_s):.0f}s{warn}"
+    )
     parts = [
         f"You are working on task {task.id}: {task.title}",
         f"Project: {cfg.project_name} (read {docs} first).",
+        meter,
         "",
         "## Task Specification",
         task.body,
@@ -217,7 +228,15 @@ def _review_prompt(
     *,
     prior_findings: list[str] | None = None,
     checks_summary: str = "",
+    max_rounds: int | None = None,
+    timeout_s: int | None = None,
+    elapsed_s: float = 0.0,
 ) -> str:
+    meter_line = ""
+    if max_rounds is not None:
+        t_part = f" | step timeout {timeout_s}s" if timeout_s is not None else ""
+        warn = " — FINAL round before human escalation" if round_num >= max_rounds else ""
+        meter_line = f"Runtime meter: review round {round_num}/{max_rounds}{t_part} | prior elapsed {max(0.0, elapsed_s):.0f}s{warn}\n"
     scope = (
         "This is a re-review. Verify ONLY whether the prior blockers below are resolved "
         "and that the fix introduced no new bugs. Do NOT open unrelated nitpicks.\n"
@@ -233,6 +252,7 @@ def _review_prompt(
     )
     return (
         f"Review round {round_num} for task {task.id}: {task.title}\n"
+        f"{meter_line}"
         "You are read-only. Do NOT edit files or commit.\n"
         f"{scope}"
         f"{checks_line}"
@@ -377,6 +397,7 @@ def _run_code_review(
     check_results: list[CheckResult],
     *,
     prior_findings: list[str] | None = None,
+    elapsed_s: float = 0.0,
 ) -> tuple[str, list[str], str]:
     """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output)."""
     st.status = "review"
@@ -386,11 +407,9 @@ def _run_code_review(
 
     checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
     prompt = _review_prompt(
-        task,
-        diff_text(wt, cfg.focus_branch),
-        round_num,
-        prior_findings=prior_findings,
-        checks_summary=checks_summary,
+        task, diff_text(wt, cfg.focus_branch), round_num,
+        prior_findings=prior_findings, checks_summary=checks_summary,
+        max_rounds=cfg.review_max_rounds, timeout_s=cfg.agent_timeout_s, elapsed_s=elapsed_s,
     )
     for try_idx in range(2):
         before = repo_snapshot(wt)
@@ -801,6 +820,7 @@ def run_task(
         save_state(cfg.state_path, st)
         log_event(cfg.state_path, "task.start", task=task.id, branch=branch)
 
+        t_start = time.monotonic()
         feedback = ""
         prior_findings: list[str] = []
         review_history: list[dict] = []
@@ -811,7 +831,12 @@ def run_task(
             st.attempts = attempt
             save_state(cfg.state_path, st)
 
-            prompt = _build_prompt(cfg, task, feedback, human_feedback=st.human_feedback)
+            prompt = _build_prompt(
+                cfg, task, feedback,
+                human_feedback=st.human_feedback, attempt=attempt,
+                build_failures=build_failures, review_rounds=review_rounds,
+                elapsed_s=round(time.monotonic() - t_start, 1),
+            )
             res = run_tier(cfg, build_tier, prompt, wt, readonly=False, task_id=task.id, invoke=run_agent)
             st.executed_by = f"{res.runner}:{res.model}"
             log_path = save_run_log(
@@ -897,7 +922,8 @@ def run_task(
             if review_tier:
                 next_round = review_rounds + 1
                 outcome, findings, raw_out = _run_code_review(
-                    cfg, task, st, wt, review_tier, next_round, check_results, prior_findings=prior_findings
+                    cfg, task, st, wt, review_tier, next_round, check_results,
+                    prior_findings=prior_findings, elapsed_s=round(time.monotonic() - t_start, 1),
                 )
                 if outcome == "infra":
                     return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
@@ -973,6 +999,7 @@ def land_task(
         st.note = ""
         save_state(cfg.state_path, st)
         log_event(cfg.state_path, "task.land.start", task=task.id, branch=branch)
+        t_start = time.monotonic()
 
         checks_ok, check_results = run_project_checks(
             cfg, wt, task.checks, artifacts_dir=cfg.artifacts_path / task.id
@@ -1002,7 +1029,9 @@ def land_task(
         review_tier = cfg.tiers.get("review")
         if review_tier:
             next_round = st.review_rounds + 1
-            outcome, findings, _raw = _run_code_review(cfg, task, st, wt, review_tier, next_round, check_results)
+            outcome, findings, _raw = _run_code_review(
+                cfg, task, st, wt, review_tier, next_round, check_results, elapsed_s=round(time.monotonic() - t_start, 1)
+            )
             if outcome == "infra":
                 return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
             passed = outcome == "pass"
