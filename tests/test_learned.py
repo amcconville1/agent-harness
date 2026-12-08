@@ -394,6 +394,7 @@ def test_compute_rule_impact_disjoint_provenance_pure() -> None:
         "avg_attempts_after": 2.4,
         "avg_reviews_after": 2.6,
         "regressed_after": 2,
+        "prune_candidate": False,
     }
 
     # P-0001: before = [L-0001, L-0002] (L-0003 invalidated); after = [L-0005, L-0006] (L-0004 excluded via T-002, L-0007 invalidated)
@@ -410,6 +411,7 @@ def test_compute_rule_impact_disjoint_provenance_pure() -> None:
         "avg_attempts_after": 1.5,
         "avg_reviews_after": 1.0,
         "regressed_after": 0,
+        "prune_candidate": False,
     }
 
     # P-0002: before = 5 valid entries; after = 0 entries -> clean 0.0 averages

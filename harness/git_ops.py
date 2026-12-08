@@ -88,6 +88,20 @@ def diff_text(wt: Path, base_branch: str, max_chars: int = 40_000) -> str:
     return out
 
 
+def diff_line_count(wt: Path, base_branch: str) -> int | None:
+    """Return total added+deleted lines vs base_branch, or None if any changed file is binary."""
+    out = git(wt, "diff", "--numstat", f"{base_branch}...HEAD")
+    total = 0
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 2:
+            continue
+        if parts[0] == "-" or parts[1] == "-":
+            return None
+        total += int(parts[0]) + int(parts[1])
+    return total
+
+
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a repo-relative glob supporting `*`, `?`, and `**` anywhere."""
     norm = pattern.replace("\\", "/").lstrip("./")

@@ -94,7 +94,7 @@ elif role == "reflect":
 
 
 def test_config_tier_fallbacks_and_strategy_validation(tmp_path: Path) -> None:
-    assert len(fields(HarnessConfig)) == 42
+    assert len(fields(HarnessConfig)) == 44
 
     def _load(tiers_toml: str) -> HarnessConfig:
         (tmp_path / "harness.toml").write_text(

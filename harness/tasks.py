@@ -27,6 +27,7 @@ class Task:
     checks: list[str] = field(default_factory=list)
     human_gate: str = ""
     eval: str = ""
+    review: str = ""
     body: str = ""
     path: Path | None = None
 
@@ -136,6 +137,12 @@ def parse_task_file(path: Path) -> Task:
         human_gate = "visual" if raw_gate else ""
     else:
         human_gate = str(raw_gate or "").strip().lower()
+    raw_review = meta.get("review", "")
+    if not isinstance(raw_review, str):
+        raise ValueError(f"{path}: review must be '', 'skip', or 'require'")
+    review = raw_review.strip().lower()
+    if review not in ("", "skip", "require"):
+        raise ValueError(f"{path}: invalid review={review!r} (expected '', 'skip', or 'require')")
     return Task(
         id=tid,
         title=title,
@@ -144,6 +151,7 @@ def parse_task_file(path: Path) -> Task:
         checks=[str(c) for c in meta.get("checks", [])],
         human_gate=human_gate,
         eval=str(meta.get("eval", "")).strip(),
+        review=review,
         body=body,
         path=path,
     )
@@ -232,6 +240,8 @@ def task_digest(task: Task) -> str:
     }
     if task.eval:
         data["eval"] = task.eval
+    if task.review:
+        data["review"] = task.review
     payload = json.dumps(data, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -310,7 +320,11 @@ def create_task(
     checks: list[str] | None = None,
     human_gate: str = "",
     eval_suite: str = "",
+    review: str = "",
 ) -> Task:
+    review_val = review.strip().lower()
+    if review_val not in ("", "skip", "require"):
+        raise ValueError(f"invalid review={review_val!r} (expected '', 'skip', or 'require')")
     tasks_dir.mkdir(parents=True, exist_ok=True)
     tid = next_task_id(tasks_dir)
     path = tasks_dir / f"{tid}.md"
@@ -319,6 +333,7 @@ def create_task(
     brief_line = f'brief = {json.dumps(brief)}\n' if brief else ""
     gate_line = f'human_gate = {json.dumps(human_gate.strip().lower())}\n' if human_gate.strip() else ""
     eval_line = f'eval = {json.dumps(eval_suite.strip())}\n' if eval_suite.strip() else ""
+    review_line = f'review = {json.dumps(review_val)}\n' if review_val else ""
     content = (
         "+++\n"
         f'id = {json.dumps(tid)}\n'
@@ -326,6 +341,7 @@ def create_task(
         f"{brief_line}"
         f"{gate_line}"
         f"{eval_line}"
+        f"{review_line}"
         f"depends_on = {deps}\n"
         f"checks = {chks}\n"
         "+++\n\n"
