@@ -76,6 +76,8 @@ class HarnessConfig:
     tiers: dict[str, TierTarget] = field(default_factory=dict)
     review_max_rounds: int = 3
     review_require_different: bool = True
+    review_skip_below_lines: int = 0
+    review_only_paths: tuple[str, ...] = ()
     visual_gate_paths: tuple[str, ...] = ()
     ticket_rules: str = ""
     require_ticket_review: bool = False
@@ -283,6 +285,9 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         raise ConfigError(f"[self_improve].mode={si_mode!r} not in off|propose|draft")
 
     review = raw.get("review", {})
+    raw_only_paths = review.get("only_paths", [])
+    if not isinstance(raw_only_paths, list):
+        raise ConfigError("[review].only_paths must be a list of globs")
     loop = raw.get("loop", {})
     raw_loop_env = loop.get("env", {})
     if not isinstance(raw_loop_env, dict):
@@ -312,6 +317,8 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         tiers=tiers,
         review_max_rounds=max(1, int(review.get("max_rounds", 3))),
         review_require_different=bool(review.get("require_different", True)),
+        review_skip_below_lines=max(0, int(review.get("skip_below_lines", 0))),
+        review_only_paths=tuple(str(p) for p in raw_only_paths),
         visual_gate_paths=tuple(str(p) for p in review.get("visual_gate_paths", [])),
         ticket_rules=str(review.get("ticket_rules", "")),
         require_ticket_review=bool(review.get("require_ticket_review", False)),

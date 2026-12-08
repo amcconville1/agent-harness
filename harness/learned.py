@@ -19,6 +19,7 @@ LEARNED_START = "<!-- HARNESS:LEARNED START -->"
 LEARNED_END = "<!-- HARNESS:LEARNED END -->"
 MAX_LEARNED_RULES = 15
 MAX_EDITS_PER_REFLECT = 2
+PRUNE_MIN_AFTER = 3
 _BULLET_RE = re.compile(r"^\s*-\s+(.*)$")
 _TAG_RE = re.compile(r"\s*\[key:([^\s\]]+)(?:\s+src:([^\s\]]+))?\]\s*$")
 
@@ -124,13 +125,48 @@ def apply_rule_edits(doc: str, edits: list[dict], *, max_rules: int = MAX_LEARNE
     return (splice_learned_block(doc, rules) if applied else doc), applied, unmatched
 
 
+def _prune_flags(cfg: HarnessConfig) -> tuple[dict[tuple[str, str], bool], dict[str, bool]]:
+    if not cfg.ledger_enabled or not cfg.resolved_ledger_path.is_file():
+        return {}, {}
+    try:
+        impacts = compute_rule_impact(fold_ledger(read_records(cfg.resolved_ledger_path)))
+    except Exception:  # noqa: BLE001 — fail-safe prompt enrichment
+        return {}, {}
+    by_pair: dict[tuple[str, str], bool] = {}
+    by_key: dict[str, bool] = {}
+    for imp in impacts:
+        pk, src, flag = imp.get("problem_key", ""), imp.get("source_entry_id", ""), bool(imp.get("prune_candidate"))
+        if pk:
+            by_key[pk] = by_key.get(pk, False) or flag
+            if src:
+                by_pair[(pk, src)] = by_pair.get((pk, src), False) or flag
+    return by_pair, by_key
+
+
+def _is_prune_candidate(rule: dict, by_pair: dict[tuple[str, str], bool], by_key: dict[str, bool]) -> bool:
+    pk, src = rule.get("problem_key", ""), rule.get("source_entry_id", "")
+    if not pk:
+        return False
+    return by_pair[(pk, src)] if (src and (pk, src) in by_pair) else by_key.get(pk, False)
+
+
 def learned_prompt_context(cfg: HarnessConfig) -> str:
     """Format current learned rules and limits for `_reflect_prompt` when opted in."""
     if not cfg.ledger_learned_doc or cfg.self_improve_mode == "off":
         return ""
     path = resolve_repo_doc(cfg.root, cfg.ledger_learned_doc)
-    body = "\n".join(_format_rule(r) for r in (parse_learned_rules(path.read_text(encoding="utf-8")) if path.is_file() else [])) or "- (none yet)"
-    return f'## Learned Rules (`{cfg.ledger_learned_doc}`; cap: {MAX_LEARNED_RULES} rules, max {MAX_EDITS_PER_REFLECT} edits)\n{body}\nOptional `rule_edits` (max {MAX_EDITS_PER_REFLECT}): `[{{"op": "add|replace|delete", "content": "...", "anchor": "...", "rationale": "..."}}]`.\n\n'
+    rules = parse_learned_rules(path.read_text(encoding="utf-8")) if path.is_file() else []
+    by_pair, by_key = _prune_flags(cfg) if rules else ({}, {})
+    body = "\n".join(
+        f"{_format_rule(r)}{' [prune-candidate]' if _is_prune_candidate(r, by_pair, by_key) else ''}"
+        for r in rules
+    ) or "- (none yet)"
+    return (
+        f"## Learned Rules (`{cfg.ledger_learned_doc}`; cap: {MAX_LEARNED_RULES} rules, max {MAX_EDITS_PER_REFLECT} edits; "
+        "may propose `delete` for stale or `[prune-candidate]` rules)\n"
+        f"{body}\n"
+        f'Optional `rule_edits` (max {MAX_EDITS_PER_REFLECT}): `[{{"op": "add|replace|delete", "content": "...", "anchor": "...", "rationale": "..."}}]`.\n\n'
+    )
 
 
 def adopt_rule_proposal(cfg: HarnessConfig, pid: str, *, dry_run: bool = False) -> dict:
@@ -184,6 +220,7 @@ def compute_rule_impact(folded: dict) -> list[dict]:
             and not (src_eid and str(e.get("id", "")) == src_eid)
             and not (src_tid and str(e.get("task_id", "")) == src_tid)
         ])
+        prune = na >= PRUNE_MIN_AFTER and nb >= 1 and aa >= ab and ra >= rb and (reg_a * nb) >= (reg_b * na)
         out.append({
             "proposal_id": str(rule.get("proposal_id", "")),
             "problem_key": str(rule.get("problem_key", "")),
@@ -191,6 +228,7 @@ def compute_rule_impact(folded: dict) -> list[dict]:
             "source_entry_id": src_eid,
             "n_before": nb, "avg_attempts_before": ab, "avg_reviews_before": rb, "regressed_before": reg_b,
             "n_after": na, "avg_attempts_after": aa, "avg_reviews_after": ra, "regressed_after": reg_a,
+            "prune_candidate": prune,
         })
     return out
 
@@ -203,10 +241,11 @@ def render_adopted_rules_section(impacts: list[dict]) -> list[str]:
     for r in impacts:
         src = f", src: {r['source_entry_id']}" if r.get("source_entry_id") else ""
         doc = f" -> `{r['target_doc']}`" if r.get("target_doc") else ""
+        tag = " [prune-candidate]" if r.get("prune_candidate") else ""
         lines.append(
             f"- `{r['proposal_id']}` `{r['problem_key']}`{doc} (n: {r['n_before']} -> {r['n_after']}{src}) | "
             f"attempts: {r['avg_attempts_before']:.2f} -> {r['avg_attempts_after']:.2f}, "
             f"reviews: {r['avg_reviews_before']:.2f} -> {r['avg_reviews_after']:.2f}, "
-            f"regressed: {r['regressed_before']} -> {r['regressed_after']}"
+            f"regressed: {r['regressed_before']} -> {r['regressed_after']}{tag}"
         )
     return lines

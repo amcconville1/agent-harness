@@ -14,11 +14,13 @@ from .git_ops import (
     GitError,
     changed_files,
     current_branch,
+    diff_line_count,
     diff_text,
     ensure_worktree,
     fast_forward,
     git,
     has_remote,
+    head_sha,
     is_clean,
     is_lock_stale,
     match_protected,
@@ -233,6 +235,7 @@ def _review_prompt(
     max_rounds: int | None = None,
     timeout_s: int | None = None,
     elapsed_s: float = 0.0,
+    incremental_from: str = "",
 ) -> str:
     meter_line = ""
     if max_rounds is not None:
@@ -242,11 +245,13 @@ def _review_prompt(
     scope = (
         "This is a re-review. Verify ONLY whether the prior blockers below are resolved "
         "and that the fix introduced no new bugs. Do NOT open unrelated nitpicks.\n"
+        f"Report at most {len(prior_findings)} blocker(s) — only unresolved prior blockers or direct regressions from the fix.\n"
         "Prior blockers:\n" + "\n".join(f"- {f}" for f in prior_findings) + "\n\n"
         if round_num > 1 and prior_findings
         else "Review ONLY this task's diff against the task specification. Ignore unrelated code.\n"
     )
     checks_line = f"Automated checks passed: {checks_summary}\n\n" if checks_summary else ""
+    inc_line = f"Incremental diff since prior review ({incremental_from[:8]}); inspect worktree files directly if broader context is needed.\n\n" if incremental_from else ""
     trunc_line = (
         "NOTE: The diff below was truncated due to size; inspect the changed files directly in the worktree if needed.\n\n"
         if "... [diff truncated at " in diff
@@ -258,6 +263,7 @@ def _review_prompt(
         "You are read-only. Do NOT edit files or commit.\n"
         f"{scope}"
         f"{checks_line}"
+        f"{inc_line}"
         f"{trunc_line}"
         "Only block on real defects (bugs, unmet criteria, missing tests, safety/lifetime issues, bloat). "
         "Output either `VERDICT: PASS` on its own line, or `VERDICT: FIX` followed by concrete "
@@ -396,6 +402,21 @@ def _sync_draft_pr(
     return None
 
 
+def _should_skip_review(cfg: HarnessConfig, task: Task, wt: Path, files: list[str]) -> tuple[bool, str]:
+    """Return (skip, reason) for opt-in selective review while preserving safety gates."""
+    if task.review == "require" or task.human_gate or match_protected(files, cfg.protected) or match_protected(files, cfg.visual_gate_paths):
+        return False, ""
+    if task.review == "skip":
+        return True, "task frontmatter review=skip"
+    if cfg.review_only_paths and not match_protected(files, cfg.review_only_paths):
+        return True, "outside review.only_paths"
+    if cfg.review_skip_below_lines > 0:
+        n = diff_line_count(wt, cfg.focus_branch)
+        if n is not None and n <= cfg.review_skip_below_lines:
+            return True, f"diff {n} lines <= skip_below_lines ({cfg.review_skip_below_lines})"
+    return False, ""
+
+
 def _run_code_review(
     cfg: HarnessConfig,
     task: Task,
@@ -407,6 +428,7 @@ def _run_code_review(
     *,
     prior_findings: list[str] | None = None,
     elapsed_s: float = 0.0,
+    since_sha: str = "",
 ) -> tuple[str, list[str], str, Path | None]:
     """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output, log_path)."""
     st.status = "review"
@@ -415,10 +437,12 @@ def _run_code_review(
     exclude = (b_run, b_mod) if (cfg.review_require_different and b_mod) else None
 
     checks_summary = ", ".join(f"{c.name} ({c.duration_s}s)" for c in check_results)
+    use_inc = round_num > 1 and bool(since_sha) and since_sha != head_sha(wt)
     prompt = _review_prompt(
-        task, diff_text(wt, cfg.focus_branch), round_num,
+        task, diff_text(wt, since_sha if use_inc else cfg.focus_branch), round_num,
         prior_findings=prior_findings, checks_summary=checks_summary,
-        max_rounds=cfg.review_max_rounds, timeout_s=cfg.agent_timeout_s, elapsed_s=elapsed_s,
+        max_rounds=cfg.review_max_rounds, timeout_s=cfg.agent_timeout_s,
+        elapsed_s=elapsed_s, incremental_from=since_sha if use_inc else "",
     )
     for try_idx in range(2):
         before = repo_snapshot(wt)
@@ -835,6 +859,7 @@ def run_task(
         prior_findings: list[str] = []
         review_history: list[dict] = []
         review_rounds = 0
+        last_review_sha = ""
         build_failures = 0
 
         for attempt in range(1, cfg.build_max_attempts + cfg.review_max_rounds + 1):
@@ -931,30 +956,36 @@ def run_task(
                     return _pause_for_human(cfg, st, pr_err)
 
             if review_tier:
-                next_round = review_rounds + 1
-                outcome, findings, raw_out, review_log = _run_code_review(
-                    cfg, task, st, wt, review_tier, next_round, check_results,
-                    prior_findings=prior_findings, elapsed_s=round(time.monotonic() - t_start, 1),
-                )
-                if outcome == "infra":
-                    return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
-                review_rounds = next_round
-                passed = outcome == "pass"
-                review_history.append({"round": review_rounds, "passed": passed, "findings": findings})
-                if not passed:
-                    if review_rounds >= cfg.review_max_rounds:
-                        summary = "; ".join(findings[:2]) or "review did not pass"
-                        note = f"Review failed {review_rounds} rounds (human review required): {summary[:260]}"
-                        st.status = "needs-human"
-                        st.note = note
-                        _write_pr_summary(cfg, task, st, files, check_results, review_history)
-                        return _pause_for_human(cfg, st, note)
-                    prior_findings = findings
-                    ref = f"\n\n{_log_ref(review_log)}" if review_log else ""
-                    feedback = f"Review round {review_rounds} findings:\n{raw_out[-3000:]}{ref}"
-                    st.status = "running"
-                    save_state(cfg.state_path, st)
-                    continue
+                skip_rev, skip_reason = (False, "") if review_rounds else _should_skip_review(cfg, task, wt, files)
+                if skip_rev:
+                    log_event(cfg.state_path, "review.skipped", task=task.id, reason=skip_reason, files=len(files))
+                else:
+                    next_round = review_rounds + 1
+                    outcome, findings, raw_out, review_log = _run_code_review(
+                        cfg, task, st, wt, review_tier, next_round, check_results,
+                        prior_findings=prior_findings, elapsed_s=round(time.monotonic() - t_start, 1),
+                        since_sha=last_review_sha,
+                    )
+                    if outcome == "infra":
+                        return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
+                    review_rounds = next_round
+                    passed = outcome == "pass"
+                    review_history.append({"round": review_rounds, "passed": passed, "findings": findings})
+                    if not passed:
+                        if review_rounds >= cfg.review_max_rounds:
+                            summary = "; ".join(findings[:2]) or "review did not pass"
+                            note = f"Review failed {review_rounds} rounds (human review required): {summary[:260]}"
+                            st.status = "needs-human"
+                            st.note = note
+                            _write_pr_summary(cfg, task, st, files, check_results, review_history)
+                            return _pause_for_human(cfg, st, note)
+                        last_review_sha = head_sha(wt)
+                        prior_findings = findings
+                        ref = f"\n\n{_log_ref(review_log)}" if review_log else ""
+                        feedback = f"Review round {review_rounds} findings:\n{raw_out[-3000:]}{ref}"
+                        st.status = "running"
+                        save_state(cfg.state_path, st)
+                        continue
 
             status, st, retry_fb = _gate_and_merge(
                 cfg,
@@ -1040,22 +1071,27 @@ def land_task(
 
         review_tier = cfg.tiers.get("review")
         if review_tier:
-            next_round = st.review_rounds + 1
-            outcome, findings, _raw, _log = _run_code_review(
-                cfg, task, st, wt, review_tier, next_round, check_results, elapsed_s=round(time.monotonic() - t_start, 1)
-            )
-            if outcome == "infra":
-                return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
-            passed = outcome == "pass"
-            review_history.append({"round": next_round, "passed": passed, "findings": findings})
-            if not passed:
-                summary = "; ".join(findings[:2]) or "review did not pass"
-                note = f"Review requested fixes: {summary[:260]}"
-                st.status = "needs-human"
-                st.gate_reason = "escalation"
-                st.note = note
-                _write_pr_summary(cfg, task, st, files, check_results, review_history)
-                return _pause_for_human(cfg, st, note, reason="escalation")
+            skip_rev, skip_reason = _should_skip_review(cfg, task, wt, files)
+            if skip_rev:
+                log_event(cfg.state_path, "review.skipped", task=task.id, reason=skip_reason, files=len(files))
+            else:
+                next_round = st.review_rounds + 1
+                outcome, findings, _raw, _log = _run_code_review(
+                    cfg, task, st, wt, review_tier, next_round, check_results,
+                    elapsed_s=round(time.monotonic() - t_start, 1),
+                )
+                if outcome == "infra":
+                    return _pause_for_human(cfg, st, f"Reviewer error: {findings[0][:260]}", reason="infra")
+                passed = outcome == "pass"
+                review_history.append({"round": next_round, "passed": passed, "findings": findings})
+                if not passed:
+                    summary = "; ".join(findings[:2]) or "review did not pass"
+                    note = f"Review requested fixes: {summary[:260]}"
+                    st.status = "needs-human"
+                    st.gate_reason = "escalation"
+                    st.note = note
+                    _write_pr_summary(cfg, task, st, files, check_results, review_history)
+                    return _pause_for_human(cfg, st, note, reason="escalation")
 
         status, st, retry_fb = _gate_and_merge(
             cfg,
