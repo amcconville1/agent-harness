@@ -101,6 +101,7 @@ class HarnessConfig:
     ledger_enabled: bool = False
     ledger_path: str = ""
     ledger_reflect_on_review_rounds: int = 2
+    ledger_learned_doc: str = ""
     self_improve_mode: str = "propose"
     self_improve_max_depth: int = 1
 
@@ -261,6 +262,19 @@ def load_config(root: Path | None = None) -> HarnessConfig:
     ledger_cfg = raw.get("ledger", {})
     if not isinstance(ledger_cfg, dict):
         raise ConfigError("[ledger] must be a table")
+    raw_learned = ledger_cfg.get("learned_doc", "")
+    if not isinstance(raw_learned, str):
+        raise ConfigError("[ledger].learned_doc must be a string")
+    learned_doc = raw_learned.strip()
+    docs = list(dict.fromkeys(str(d) for d in proj.get("docs", ["AGENTS.md"])))
+    if learned_doc:
+        from .learned import resolve_repo_doc
+        try:
+            target = resolve_repo_doc(project_root, learned_doc)
+        except ValueError as exc:
+            raise ConfigError(f"[ledger].learned_doc: {exc}") from exc
+        if target.is_file() and not any((project_root / d).resolve() == target for d in docs):
+            docs.append(learned_doc)
     si_cfg = raw.get("self_improve", {})
     if not isinstance(si_cfg, dict):
         raise ConfigError("[self_improve] must be a table")
@@ -290,7 +304,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         worktree_dir=Path(str(proj.get("worktree_dir", f"../{proj['name']}-worktrees"))),
         tasks_dir=str(proj.get("tasks_dir", "tasks")),
         state_dir=str(proj.get("state_dir", ".harness")),
-        docs=tuple(str(d) for d in proj.get("docs", ["AGENTS.md"])),
+        docs=tuple(docs),
         protected=tuple(str(p) for p in raw.get("protected", {}).get("paths", ["harness.toml", "AGENTS.md"])),
         checks=tuple(checks),
         evals=tuple(evals),
@@ -323,6 +337,7 @@ def load_config(root: Path | None = None) -> HarnessConfig:
         ledger_enabled=bool(ledger_cfg.get("enabled", False)),
         ledger_path=str(ledger_cfg.get("path", "")),
         ledger_reflect_on_review_rounds=max(1, int(ledger_cfg.get("reflect_on_review_rounds", 2))),
+        ledger_learned_doc=learned_doc,
         self_improve_mode=si_mode,
         self_improve_max_depth=max(0, int(si_cfg.get("max_depth", 1))),
     )

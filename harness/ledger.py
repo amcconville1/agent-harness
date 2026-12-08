@@ -73,6 +73,7 @@ def fold_ledger(records: list[dict]) -> dict:
             if pid:
                 p = dict(rec)
                 p.setdefault("status", "proposed")
+                p.setdefault("proposal_kind", "ticket")
                 p.setdefault("promoted_task_id", "")
                 p.setdefault("dismiss_reason", "")
                 proposals[pid] = p
@@ -195,18 +196,27 @@ def append_reflection(ledger_path: Path, target_id: str, reflection: dict) -> di
 
 
 def append_proposal(ledger_path: Path, proposal: dict) -> str:
-    """Append a Director-gated proposal under file_lock (dedupes open proposals on same problem_key)."""
+    """Append a Director-gated proposal under file_lock (dedupes open proposals by problem_key and kind)."""
     lock_path = ledger_path.with_suffix(".lock")
     with file_lock(lock_path):
         folded = fold_ledger(read_records(ledger_path))
         pkey = str(proposal.get("problem_key", ""))
+        pkind = str(proposal.get("proposal_kind") or "ticket")
         for existing in folded["proposals"]:
-            if existing.get("problem_key") == pkey and existing.get("status") == "proposed":
+            if existing.get("problem_key") == pkey and existing.get("proposal_kind", "ticket") == pkind and existing.get("status") == "proposed":
                 return str(existing["id"])
         pid = f"P-{len(folded['proposals']) + 1:04d}"
-        row = {"kind": "proposal", "id": pid, "at": now_iso(), "status": "proposed", **proposal}
+        row = {"kind": "proposal", "id": pid, "at": now_iso(), "status": "proposed", **proposal, "proposal_kind": pkind}
         _append_raw(ledger_path, row)
         return pid
+
+
+def append_rule_adoption(ledger_path: Path, record: dict) -> dict:
+    """Append a `kind="rule_adopted"` record under file_lock."""
+    with file_lock(ledger_path.with_suffix(".lock")):
+        row = {"kind": "rule_adopted", "at": now_iso(), **record}
+        _append_raw(ledger_path, row)
+        return row
 
 
 def set_proposal_status(ledger_path: Path, pid: str, status: str, *, task_id: str = "", reason: str = "") -> dict:
@@ -228,6 +238,8 @@ def promote_proposal(cfg: HarnessConfig, pid: str, *, ready: bool = False) -> Ta
     prop = folded["proposals_by_id"].get(pid)
     if prop is None:
         raise ValueError(f"Proposal {pid!r} not found.")
+    if prop.get("proposal_kind", "ticket") == "rule":
+        raise ValueError(f"Proposal {pid!r} is a rule proposal; use `harness ledger adopt {pid}` instead.")
     if prop.get("status") != "proposed":
         raise ValueError(f"Proposal {pid!r} is already {prop.get('status')!r}.")
 

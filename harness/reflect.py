@@ -8,6 +8,7 @@ import re
 
 from .config import HarnessConfig, TierTarget
 from .git_ops import GitError, repo_snapshot
+from .learned import MAX_EDITS_PER_REFLECT, learned_prompt_context
 from .ledger import (
     append_entry, append_proposal, append_reflection, append_shared_entry, append_shared_reflection,
     dismissed_proposals, fold_ledger, problem_index, promote_proposal, read_records,
@@ -211,12 +212,25 @@ def _reflect_prompt(cfg: HarnessConfig, entry: dict, keys: list[tuple[str, str]]
         "Use `contrast` (if present) to infer general, reusable root causes rather than echoing raw assertions or one-off specifics.\n\n"
         f"## Existing problem_keys\n{key_lines}\n\n"
         f"{dismissed_block}"
+        f"{learned_prompt_context(cfg)}"
         f"## Entry Data\n```json\n{json.dumps(payload, indent=2)}\n```\n\n"
         "Output a single JSON object with keys: "
         "`problem_key` (string `area/slug`), `title` (short 1-line problem summary), "
         "`rationale` (why the issue occurred or was fixed), `observed` (concise outcome summary), "
         "and optional `proposal` (`{title, rationale, done_when: [str]}` only if a concrete follow-up is warranted).\n"
     )
+
+
+def _stage_rule_edits(cfg: HarnessConfig, entry: dict, parsed: dict, pkey: str, title: str) -> None:
+    raw = parsed.get("rule_edits") if (cfg.ledger_learned_doc and cfg.self_improve_mode != "off") else None
+    valid = [
+        {"op": op, **{k: v for k in ("content", "anchor", "rationale") if (v := str(r.get(k, "")).strip())}}
+        for r in (raw if isinstance(raw, list) else ())
+        if isinstance(r, dict) and (op := str(r.get("op", "")).strip().lower()) in ("add", "replace", "delete")
+        and (op == "delete" or str(r.get("content", "")).strip()) and (op == "add" or str(r.get("anchor", "")).strip())
+    ][:MAX_EDITS_PER_REFLECT]
+    if valid:
+        append_proposal(cfg.resolved_ledger_path, {"proposal_kind": "rule", "target_doc": cfg.ledger_learned_doc, "rule_edits": valid, "problem_key": pkey, "title": title or f"Learned rule update for {pkey}", "rationale": str(parsed.get("rationale", "")).strip() or valid[0].get("rationale", ""), "source_entry_id": entry["id"], "source_task_id": str(entry.get("task_id", ""))})
 
 
 def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
@@ -278,6 +292,7 @@ def reflect_pending(cfg: HarnessConfig) -> tuple[int, int]:
             })
             if cfg.self_improve_mode == "draft":
                 promote_proposal(cfg, pid, ready=False)
+        _stage_rule_edits(cfg, entry, parsed, pkey, title)
         if not any(k == pkey for k, _ in keys):
             keys.append((pkey, title))
         ok_count += 1

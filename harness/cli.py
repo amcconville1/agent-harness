@@ -11,7 +11,8 @@ from .board import serve_board
 from .cards import render_decision_card, render_inbox
 from .config import ConfigError, DEFAULT_CONFIG_NAME, HarnessConfig, STARTER_TOML, load_config
 from .eval_gate import check_eval_protection, eval_task_commit, find_inline_eval, is_ancestor, load_baseline, run_eval
-from .git_ops import GitError, current_branch, git, revert_commit
+from .git_ops import GitError, current_branch, git, match_protected, revert_commit
+from .learned import adopt_rule_proposal
 from .ledger import (
     SHARED_LEDGER_ENV,
     append_invalidation,
@@ -91,6 +92,8 @@ def _onboarding_warnings(cfg: HarnessConfig) -> list[str]:
     for doc in cfg.docs:
         if not (cfg.root / doc).is_file():
             warnings.append(f"Configured doc `{doc}` not found (create it or update [project].docs).")
+    if cfg.ledger_learned_doc and not match_protected([cfg.ledger_learned_doc], cfg.protected):
+        warnings.append(f"Configured `[ledger].learned_doc` `{cfg.ledger_learned_doc}` is not covered by `[protected].paths`.")
     if "build" not in cfg.tiers:
         warnings.append("Missing `[tiers.build]` in harness.toml.")
     for tier_name, target in cfg.tiers.items():
@@ -455,9 +458,15 @@ def cmd_ledger(args: argparse.Namespace) -> int:
         folded = fold_ledger(read_records(lpath))
         items = [p for p in folded["proposals"] if args.all or p.get("status") == "proposed"]
         for p in items:
-            print(f"  {p['id']}  {p.get('status', ''):9s}  hits={p.get('hits', 1)}  {p.get('problem_key', '')}  — {p.get('title', '')}")
+            pkind = p.get("proposal_kind", "ticket")
+            print(f"  {p['id']}  [{pkind}]  {p.get('status', ''):9s}  hits={p.get('hits', 1)}  {p.get('problem_key', '')}  — {p.get('title', '')}")
         if not items:
             print("(no proposals)")
+        return 0
+    if args.ledger_cmd == "adopt":
+        res = adopt_rule_proposal(cfg, args.id, dry_run=bool(args.dry_run))
+        out = (res["diff"] or "(no changes)\n") if args.dry_run else f"{args.id}: adopted {len(res['applied'])} rule edit(s) into {res['target_doc']}\n"
+        print(out, end="" if out.endswith("\n") else "\n")
         return 0
     if args.ledger_cmd == "promote":
         t = promote_proposal(cfg, args.id, ready=bool(args.ready))
@@ -572,6 +581,10 @@ def build_parser() -> argparse.ArgumentParser:
     plpr.add_argument("id")
     plpr.add_argument("--ready", action="store_true")
     plpr.set_defaults(func=cmd_ledger)
+    pla = lsub.add_parser("adopt")
+    pla.add_argument("id")
+    pla.add_argument("--dry-run", action="store_true")
+    pla.set_defaults(func=cmd_ledger)
     pld = lsub.add_parser("dismiss")
     pld.add_argument("id")
     pld.add_argument("--reason", default="")
