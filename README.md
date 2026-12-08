@@ -8,7 +8,7 @@ Zero runtime dependencies (Python 3.11+ stdlib only). Works with **Gemini**, **C
 
 ![agent-harness task lifecycle](docs/lifecycle.svg)
 
-*(Full CLI flags, state/gate semantics, and `harness.toml` defaults live in [`docs/reference.md`](docs/reference.md). For an interactive walkthrough, open [`docs/visual-guide.html`](docs/visual-guide.html) in a browser.)*
+*(Full CLI flags, state/gate semantics, and `harness.toml` defaults live in [`docs/reference.md`](docs/reference.md). Empirical benchmark results and our evidence-first standard live in [`docs/evidence.md`](docs/evidence.md). For an interactive walkthrough, open [`docs/visual-guide.html`](docs/visual-guide.html) in a browser.)*
 
 ## Design rules
 
@@ -113,7 +113,7 @@ See [`docs/reference.md`](docs/reference.md#3-configuration-schema-harnesstoml) 
 - `harness/board.py` & `harness/static/index.html` — Mission Control server and UI
 - `harness/cli.py` — `harness` CLI
 - `skills/` — [`repo-setup`](skills/repo-setup/SKILL.md), [`minimal-code`](skills/minimal-code/SKILL.md), and [`eval-design`](skills/eval-design/SKILL.md)
-- `docs/` — [`lifecycle.svg`](docs/lifecycle.svg), [`reference.md`](docs/reference.md), [`templates/ticket.md`](docs/templates/ticket.md), [`templates/pr.md`](docs/templates/pr.md), [`review-rubrics.md`](docs/review-rubrics.md), [`visual-guide.html`](docs/visual-guide.html)
+- `docs/` — [`lifecycle.svg`](docs/lifecycle.svg), [`reference.md`](docs/reference.md), [`evidence.md`](docs/evidence.md), [`templates/ticket.md`](docs/templates/ticket.md), [`templates/pr.md`](docs/templates/pr.md), [`review-rubrics.md`](docs/review-rubrics.md), [`visual-guide.html`](docs/visual-guide.html)
 
 ## License
 
