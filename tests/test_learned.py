@@ -19,11 +19,13 @@ from harness.learned import (
     MAX_LEARNED_RULES,
     adopt_rule_proposal,
     apply_rule_edits,
+    compute_rule_impact,
     parse_learned_rules,
+    render_adopted_rules_section,
     resolve_repo_doc,
     splice_learned_block,
 )
-from harness.ledger import append_entry, append_proposal, fold_ledger, promote_proposal, read_records
+from harness.ledger import append_entry, append_proposal, append_reflection, fold_ledger, promote_proposal, read_records, render_summary
 from harness.reflect import reflect_pending
 
 
@@ -349,3 +351,152 @@ def test_rule_proposal_dry_run_and_adopt_e2e(tmp_path: Path, capsys) -> None:
     agents_text = (repo / "AGENTS.md").read_text(encoding="utf-8")
     assert agents_text.startswith("# Agents\nHand-written rules.\n\n" + LEARNED_START + "\n")
     assert "- Keep functions under 50 lines [key:docs/style src:L-0001]" in agents_text
+
+
+def test_compute_rule_impact_disjoint_provenance_pure() -> None:
+    records = [
+        # Adopted before any valid entries -> zero-entry before window
+        {"kind": "rule_adopted", "proposal_id": "P-0000", "problem_key": "init/boot", "source_entry_id": "", "source_task_id": "", "target_doc": "docs/learned.md"},
+        {"kind": "entry", "id": "L-0001", "task_id": "T-001", "verdict": "neutral", "process": {"build_attempts": 1, "review_rounds": 2}},
+        {"kind": "entry", "id": "L-0002", "task_id": "T-002", "verdict": "regressed", "process": {"build_attempts": 3, "review_rounds": 4}},
+        {"kind": "entry", "id": "L-0003", "task_id": "T-099", "verdict": "regressed", "process": {"build_attempts": 9, "review_rounds": 9}},
+        {"kind": "invalidation", "target_id": "L-0003", "reason": "broken runner"},
+        {"kind": "rule_adopted", "proposal_id": "P-0001", "problem_key": "io/atomic", "source_entry_id": "L-0002", "source_task_id": "T-002", "target_doc": "docs/learned.md"},
+        # Re-entry for source_task_id T-002 after adoption MUST be excluded from P-0001's after window
+        {"kind": "entry", "id": "L-0004", "task_id": "T-002", "verdict": "regressed", "process": {"build_attempts": 5, "review_rounds": 5}},
+        {"kind": "entry", "id": "L-0005", "task_id": "T-003", "verdict": "neutral", "process": {"build_attempts": 1, "review_rounds": 1}},
+        {"kind": "entry", "id": "L-0006", "task_id": "T-004", "verdict": "improved", "process": {"build_attempts": 2, "review_rounds": 1}},
+        # Invalidated post-adoption entry MUST be excluded from all after windows
+        {"kind": "entry", "id": "L-0007", "task_id": "T-005", "verdict": "regressed", "process": {"build_attempts": 8, "review_rounds": 8}},
+        {"kind": "invalidation", "target_id": "L-0007", "reason": "flaky check"},
+        # Adopted after all entries -> zero-entry after window
+        {"kind": "rule_adopted", "proposal_id": "P-0002", "problem_key": "tests/tail", "source_entry_id": "L-0006", "source_task_id": "T-004", "target_doc": "AGENTS.md"},
+    ]
+
+    folded = fold_ledger(records)
+    assert [e["seq"] for e in folded["entries"]] == [1, 2, 3, 6, 7, 8, 9]
+    assert [r["seq"] for r in folded["adopted_rules"]] == [0, 5, 11]
+
+    impacts = compute_rule_impact(folded)
+    assert len(impacts) == 3
+
+    # P-0000: 0 before; after includes L-0001, L-0002, L-0004, L-0005, L-0006 (5 valid entries)
+    assert impacts[0] == {
+        "proposal_id": "P-0000",
+        "problem_key": "init/boot",
+        "target_doc": "docs/learned.md",
+        "source_entry_id": "",
+        "n_before": 0,
+        "avg_attempts_before": 0.0,
+        "avg_reviews_before": 0.0,
+        "regressed_before": 0,
+        "n_after": 5,
+        "avg_attempts_after": 2.4,
+        "avg_reviews_after": 2.6,
+        "regressed_after": 2,
+    }
+
+    # P-0001: before = [L-0001, L-0002] (L-0003 invalidated); after = [L-0005, L-0006] (L-0004 excluded via T-002, L-0007 invalidated)
+    assert impacts[1] == {
+        "proposal_id": "P-0001",
+        "problem_key": "io/atomic",
+        "target_doc": "docs/learned.md",
+        "source_entry_id": "L-0002",
+        "n_before": 2,
+        "avg_attempts_before": 2.0,
+        "avg_reviews_before": 3.0,
+        "regressed_before": 1,
+        "n_after": 2,
+        "avg_attempts_after": 1.5,
+        "avg_reviews_after": 1.0,
+        "regressed_after": 0,
+    }
+
+    # P-0002: before = 5 valid entries; after = 0 entries -> clean 0.0 averages
+    assert impacts[2]["n_before"] == 5
+    assert impacts[2]["n_after"] == 0
+    assert impacts[2]["avg_attempts_after"] == 0.0
+    assert impacts[2]["avg_reviews_after"] == 0.0
+    assert impacts[2]["regressed_after"] == 0
+
+    # Direct source_entry_id exclusion even when source_task_id is empty (and empty task_id entries are NOT wrongly excluded)
+    synthetic = {
+        "entries": [
+            {"id": "L-0010", "task_id": "", "seq": 5, "invalidated": False, "verdict": "regressed", "process": {"build_attempts": 9, "review_rounds": 9}},
+            {"id": "L-0011", "task_id": "", "seq": 6, "invalidated": False, "verdict": "neutral", "process": {"build_attempts": 1, "review_rounds": 1}},
+        ],
+        "adopted_rules": [
+            {"proposal_id": "P-0010", "problem_key": "edge/id", "source_entry_id": "L-0010", "source_task_id": "", "target_doc": "docs/learned.md", "seq": 2},
+        ],
+    }
+    edge = compute_rule_impact(synthetic)[0]
+    assert edge["n_after"] == 1
+    assert edge["avg_attempts_after"] == 1.0
+    assert edge["regressed_after"] == 0
+
+    assert render_adopted_rules_section([]) == []
+    lines = render_adopted_rules_section([impacts[1]])
+    assert lines[1] == "## Adopted Rules (Disjoint Before -> After)"
+    assert "`P-0001` `io/atomic`" in lines[2]
+    assert "n: 2 -> 2, src: L-0002" in lines[2]
+    assert "attempts: 2.00 -> 1.50, reviews: 3.00 -> 1.00, regressed: 1 -> 0" in lines[2]
+
+
+def test_ledger_summary_renders_adopted_rules_disjoint_e2e(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "dev@example.com")
+    _git(repo, "config", "user.name", "Dev")
+    (repo / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (repo / "harness.toml").write_text(
+        '[project]\nname = "demo"\nfocus_branch = "main"\ndocs = ["AGENTS.md"]\n'
+        '[protected]\npaths = ["harness.toml", "AGENTS.md", "docs/learned.md"]\n'
+        '[ledger]\nenabled = true\nlearned_doc = "docs/learned.md"\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+
+    cfg = load_config(repo)
+    lpath = cfg.resolved_ledger_path
+    append_entry(lpath, {"task_id": "T-001", "dedup_key": "T-001:a", "verdict": "neutral", "process": {"build_attempts": 1, "review_rounds": 2}})
+    src_eid = append_entry(lpath, {"task_id": "T-002", "dedup_key": "T-002:a", "verdict": "regressed", "process": {"build_attempts": 3, "review_rounds": 2}})
+    assert src_eid == "L-0002"
+    append_reflection(lpath, src_eid, {"problem_key": "io/atomic", "title": "Non-atomic writes", "rationale": "r", "observed": "o"})
+    pid = append_proposal(
+        lpath,
+        {
+            "proposal_kind": "rule",
+            "target_doc": "docs/learned.md",
+            "problem_key": "io/atomic",
+            "title": "Use atomic writes",
+            "rationale": "prevent partial files",
+            "source_entry_id": src_eid,
+            "source_task_id": "T-002",
+            "rule_edits": [{"op": "add", "content": "Use _atomic_write for persisted state files"}],
+        },
+    )
+
+    # Before adoption: output omits Adopted Rules section and matches render_summary byte-for-byte
+    assert cli_main(["--project", str(repo), "ledger", "summary"]) == 0
+    before_out = capsys.readouterr().out
+    assert "## Adopted Rules" not in before_out
+    assert before_out == render_summary(fold_ledger(read_records(lpath)))
+
+    # Adopt rule proposal, then append a same-task re-entry (excluded), two clean tasks, and one invalidated entry
+    assert cli_main(["--project", str(repo), "ledger", "adopt", pid]) == 0
+    capsys.readouterr()
+    append_entry(lpath, {"task_id": "T-002", "dedup_key": "T-002:b", "verdict": "regressed", "process": {"build_attempts": 5, "review_rounds": 5}})
+    append_entry(lpath, {"task_id": "T-003", "dedup_key": "T-003:a", "verdict": "neutral", "process": {"build_attempts": 1, "review_rounds": 1}})
+    append_entry(lpath, {"task_id": "T-004", "dedup_key": "T-004:a", "verdict": "improved", "process": {"build_attempts": 1, "review_rounds": 1}})
+    inv_eid = append_entry(lpath, {"task_id": "T-005", "dedup_key": "T-005:a", "verdict": "regressed", "process": {"build_attempts": 4, "review_rounds": 4}})
+    assert inv_eid is not None
+    assert cli_main(["--project", str(repo), "ledger", "invalidate", inv_eid, "--reason", "noisy"]) == 0
+    capsys.readouterr()
+
+    assert cli_main(["--project", str(repo), "ledger", "summary"]) == 0
+    after_out = capsys.readouterr().out
+    assert "## Adopted Rules (Disjoint Before -> After)" in after_out
+    assert f"`{pid}` `io/atomic` -> `docs/learned.md` (n: 2 -> 2, src: {src_eid})" in after_out
+    assert "attempts: 2.00 -> 1.00, reviews: 2.00 -> 1.00, regressed: 1 -> 0" in after_out

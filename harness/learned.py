@@ -159,3 +159,54 @@ def adopt_rule_proposal(cfg: HarnessConfig, pid: str, *, dry_run: bool = False) 
         set_proposal_status(lpath, pid, "adopted")
     diff = "".join(difflib.unified_diff(old_doc.splitlines(keepends=True), new_doc.splitlines(keepends=True), fromfile=f"a/{rel_doc}", tofile=f"b/{rel_doc}"))
     return {"diff": diff, "applied": applied, "unmatched": unmatched, "target_doc": rel_doc}
+
+
+def _window_stats(entries: list[dict]) -> tuple[int, float, float, int]:
+    if not (n := len(entries)):
+        return 0, 0.0, 0.0, 0
+    att = sum(int((e.get("process") or {}).get("build_attempts") or 0) for e in entries)
+    rev = sum(int((e.get("process") or {}).get("review_rounds") or 0) for e in entries)
+    reg = sum(1 for e in entries if e.get("verdict") == "regressed")
+    return n, round(att / n, 2), round(rev / n, 2), reg
+
+
+def compute_rule_impact(folded: dict) -> list[dict]:
+    """Compute strictly disjoint before-vs-after process metrics per adopted rule."""
+    valid = [e for e in (folded.get("entries") or []) if not e.get("invalidated")]
+    out: list[dict] = []
+    for rule in folded.get("adopted_rules") or []:
+        r_seq = int(rule.get("seq", 0))
+        src_eid, src_tid = str(rule.get("source_entry_id") or "").strip(), str(rule.get("source_task_id") or "").strip()
+        nb, ab, rb, reg_b = _window_stats([e for e in valid if int(e.get("seq", 0)) < r_seq])
+        na, aa, ra, reg_a = _window_stats([
+            e for e in valid
+            if int(e.get("seq", 0)) > r_seq
+            and not (src_eid and str(e.get("id", "")) == src_eid)
+            and not (src_tid and str(e.get("task_id", "")) == src_tid)
+        ])
+        out.append({
+            "proposal_id": str(rule.get("proposal_id", "")),
+            "problem_key": str(rule.get("problem_key", "")),
+            "target_doc": str(rule.get("target_doc", "")),
+            "source_entry_id": src_eid,
+            "n_before": nb, "avg_attempts_before": ab, "avg_reviews_before": rb, "regressed_before": reg_b,
+            "n_after": na, "avg_attempts_after": aa, "avg_reviews_after": ra, "regressed_after": reg_a,
+        })
+    return out
+
+
+def render_adopted_rules_section(impacts: list[dict]) -> list[str]:
+    """Render Markdown lines for disjoint before->after adopted-rule telemetry."""
+    if not impacts:
+        return []
+    lines = ["", "## Adopted Rules (Disjoint Before -> After)"]
+    for r in impacts:
+        src = f", src: {r['source_entry_id']}" if r.get("source_entry_id") else ""
+        doc = f" -> `{r['target_doc']}`" if r.get("target_doc") else ""
+        lines.append(
+            f"- `{r['proposal_id']}` `{r['problem_key']}`{doc} (n: {r['n_before']} -> {r['n_after']}{src}) | "
+            f"attempts: {r['avg_attempts_before']:.2f} -> {r['avg_attempts_after']:.2f}, "
+            f"reviews: {r['avg_reviews_before']:.2f} -> {r['avg_reviews_after']:.2f}, "
+            f"regressed: {r['regressed_before']} -> {r['regressed_after']}"
+        )
+    return lines

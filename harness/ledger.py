@@ -43,14 +43,16 @@ def fold_ledger(records: list[dict]) -> dict:
     dedup_keys: set[str] = set()
     proposals: dict[str, dict] = {}
     prop_order: list[str] = []
+    adopted_rules: list[dict] = []
 
-    for rec in records:
+    for seq, rec in enumerate(records):
         kind = rec.get("kind")
         if kind == "entry":
             eid = str(rec.get("id", ""))
             if not eid:
                 continue
             item = dict(rec)
+            item["seq"] = seq
             item["invalidated"] = False
             item["invalidation_reason"] = ""
             item["reflection"] = None
@@ -86,6 +88,8 @@ def fold_ledger(records: list[dict]) -> dict:
                     proposals[pid]["promoted_task_id"] = str(rec["task_id"])
                 if rec.get("reason"):
                     proposals[pid]["dismiss_reason"] = str(rec["reason"])
+        elif kind == "rule_adopted":
+            adopted_rules.append({**rec, "seq": seq})
 
     problems: dict[str, dict] = {}
     pending_reflection: list[dict] = []
@@ -136,6 +140,7 @@ def fold_ledger(records: list[dict]) -> dict:
         "pending_reflection": pending_reflection,
         "proposals": ordered_proposals,
         "proposals_by_id": proposals,
+        "adopted_rules": adopted_rules,
     }
 
 
@@ -284,6 +289,9 @@ def render_summary(folded: dict) -> str:
         for p in sorted(folded["problems"].values(), key=lambda x: (-x["hits"], x["problem_key"])):
             title = f" — {p['title']}" if p["title"] else ""
             lines.append(f"- `{p['problem_key']}` (hits: {p['hits']}, entries: {', '.join(p['entry_ids'])}){title}")
+    if folded.get("adopted_rules"):
+        from .learned import compute_rule_impact, render_adopted_rules_section
+        lines.extend(render_adopted_rules_section(compute_rule_impact(folded)))
     return "\n".join(lines) + "\n"
 
 
