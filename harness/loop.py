@@ -79,6 +79,7 @@ class CheckResult:
     ok: bool
     output: str
     duration_s: float
+    full_output: str = ""
 
 
 def _trim_output(text: str, limit: int = 4000) -> str:
@@ -134,10 +135,11 @@ def run_project_checks(
         )
         dur = round(time.monotonic() - t0, 2)
         if timed_out:
-            res = CheckResult(spec.name, False, f"Timed out after {spec.timeout_s}s", dur)
+            msg = f"Timed out after {spec.timeout_s}s"
+            res = CheckResult(spec.name, False, msg, dur, msg)
         else:
-            out = _trim_output((raw_out + "\n" + raw_err).strip())
-            res = CheckResult(spec.name, rc == 0, out, dur)
+            raw = (raw_out + "\n" + raw_err).strip()
+            res = CheckResult(spec.name, rc == 0, _trim_output(raw), dur, raw)
         results.append(res)
         if not res.ok:
             any_failed = True
@@ -326,16 +328,23 @@ def _evaluate_human_gate(
     return "", protected_hits, visual_hits, ""
 
 
-def _save_checks_log(cfg: HarnessConfig, tid: str, attempt: int, results: list[CheckResult]) -> Path:
-    """Persist check outputs under `<state_dir>/runs/<tid>/checks-<attempt>.log`."""
-    p = cfg.state_path / "runs" / tid / f"checks-{attempt:02d}.log"
+def _save_checks_log(
+    cfg: HarnessConfig, tid: str, attempt: int, results: list[CheckResult], *, suffix: str = ""
+) -> Path:
+    """Persist full untruncated check outputs under `<state_dir>/runs/<tid>/checks-<attempt>[<suffix>].log`."""
+    tag = f"-{suffix.lstrip('-')}" if suffix else ""
+    p = cfg.state_path / "runs" / tid / f"checks-{attempt:02d}{tag}.log"
     p.parent.mkdir(parents=True, exist_ok=True)
     parts = [
-        f"=== {c.name}: {'PASS' if c.ok else 'FAIL'} ({c.duration_s}s) ===\n{c.output}\n"
+        f"=== {c.name}: {'PASS' if c.ok else 'FAIL'} ({c.duration_s}s) ===\n{c.full_output or c.output}\n"
         for c in results
     ]
     p.write_text("\n".join(parts), encoding="utf-8", newline="\n")
     return p
+
+
+def _log_ref(log_path: Path) -> str:
+    return f"Full untruncated log: {log_path.resolve()} (inspect this file if the excerpt above clipped the root cause)."
 
 
 def _pause_for_human(
@@ -398,8 +407,8 @@ def _run_code_review(
     *,
     prior_findings: list[str] | None = None,
     elapsed_s: float = 0.0,
-) -> tuple[str, list[str], str]:
-    """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output)."""
+) -> tuple[str, list[str], str, Path | None]:
+    """Run read-only code review with 1 infra retry. Returns ('pass'|'fix'|'infra', findings, raw_output, log_path)."""
     st.status = "review"
     save_state(cfg.state_path, st)
     b_run, _, b_mod = st.executed_by.partition(":")
@@ -418,7 +427,7 @@ def _run_code_review(
         no_cand = not rev.ok and rev.stderr.startswith("No distinct ")
         if not no_cand:
             st.reviewed_by = f"{rev.runner}:{rev.model}"
-        save_run_log(
+        log_path = save_run_log(
             cfg.state_path,
             task.id,
             "review",
@@ -434,7 +443,7 @@ def _run_code_review(
         )
         _record_cost(st, rev)
         if before != after:
-            return "infra", ["[safety] Read-only code reviewer modified the worktree."], rev.stdout or rev.stderr
+            return "infra", ["[safety] Read-only code reviewer modified the worktree."], rev.stdout or rev.stderr, log_path
 
         out = (rev.stdout or "").strip()
         if rev.ok and _has_verdict(out):
@@ -454,7 +463,7 @@ def _run_code_review(
                 model=rev.model,
                 cost_usd=rev.cost_usd,
             )
-            return ("pass" if passed else "fix"), findings, out
+            return ("pass" if passed else "fix"), findings, out, log_path
 
         if try_idx == 0 and not no_cand:
             continue
@@ -472,8 +481,8 @@ def _run_code_review(
             cost_usd=rev.cost_usd,
             error=detail,
         )
-        return "infra", [f"Reviewer failed ({detail})"], detail
-    return "infra", ["Reviewer failed"], ""
+        return "infra", [f"Reviewer failed ({detail})"], detail, log_path
+    return "infra", ["Reviewer failed"], "", None
 
 
 def _rebase_and_verify_pr_branch(
@@ -626,10 +635,11 @@ def _complete_local_merge(
                     steps=[{"name": c.name, "ok": c.ok, "duration_s": c.duration_s} for c in post_results],
                 )
                 if not post_ok:
+                    log_path = _save_checks_log(cfg, st.id, attempt, post_results, suffix="rebase")
                     failed_names, detail = _format_check_failures(post_results)
                     msg = (
                         f"Post-rebase check(s) `{failed_names}` failed on {rebased_info[:8]} "
-                        f"(after rebasing onto `{cfg.focus_branch}`):\n{detail}"
+                        f"(after rebasing onto `{cfg.focus_branch}`):\n{detail}\n\n{_log_ref(log_path)}"
                     )
                     return "recheck_fail", msg, post_results
                 final_checks = post_results
@@ -871,7 +881,8 @@ def run_task(
                     detail = (res.stderr or res.stdout or f"exit {res.exit_code}").strip()[:240]
                     return _pause_for_human(cfg, st, f"Build paused (quota/rate limit): {detail}", reason="infra")
                 build_failures += 1
-                feedback = f"Build agent exited {res.exit_code}:\n{(res.stderr or res.stdout)[-2000:]}"
+                excerpt = (res.stderr or res.stdout)[-2000:].rstrip()
+                feedback = f"Build agent exited {res.exit_code}:\n{excerpt}\n\n{_log_ref(log_path)}"
                 if build_failures >= cfg.build_max_attempts:
                     return _pause_for_human(cfg, st, f"Build failed {build_failures} times: {feedback[:300]}")
                 continue
@@ -906,7 +917,7 @@ def run_task(
                 build_failures += 1
                 log_path = _save_checks_log(cfg, task.id, attempt, check_results)
                 failed_names, detail = _format_check_failures(check_results)
-                feedback = detail
+                feedback = f"{detail}\n\n{_log_ref(log_path)}"
                 if build_failures >= cfg.build_max_attempts:
                     tail = _trim_output(detail, 300)
                     return _pause_for_human(
@@ -921,7 +932,7 @@ def run_task(
 
             if review_tier:
                 next_round = review_rounds + 1
-                outcome, findings, raw_out = _run_code_review(
+                outcome, findings, raw_out, review_log = _run_code_review(
                     cfg, task, st, wt, review_tier, next_round, check_results,
                     prior_findings=prior_findings, elapsed_s=round(time.monotonic() - t_start, 1),
                 )
@@ -939,7 +950,8 @@ def run_task(
                         _write_pr_summary(cfg, task, st, files, check_results, review_history)
                         return _pause_for_human(cfg, st, note)
                     prior_findings = findings
-                    feedback = f"Review round {review_rounds} findings:\n{raw_out[-3000:]}"
+                    ref = f"\n\n{_log_ref(review_log)}" if review_log else ""
+                    feedback = f"Review round {review_rounds} findings:\n{raw_out[-3000:]}{ref}"
                     st.status = "running"
                     save_state(cfg.state_path, st)
                     continue
@@ -1029,7 +1041,7 @@ def land_task(
         review_tier = cfg.tiers.get("review")
         if review_tier:
             next_round = st.review_rounds + 1
-            outcome, findings, _raw = _run_code_review(
+            outcome, findings, _raw, _log = _run_code_review(
                 cfg, task, st, wt, review_tier, next_round, check_results, elapsed_s=round(time.monotonic() - t_start, 1)
             )
             if outcome == "infra":
