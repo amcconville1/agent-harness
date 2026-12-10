@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 490" width="1040" height="490" role="img" aria-label="Held-out generalization validation across Opus, Gemini Neon, and Gemini Hydrogen on 4-prop set and unseen animations">
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .h1 { font-size: 16px; font-weight: 700; fill: #e8eef9; }
+    .h2 { font-size: 13px; font-weight: 700; fill: #e8eef9; }
+    .sub { font-size: 11px; fill: #93a4bf; }
+    .lbl { font-size: 10.5px; fill: #c9d5e8; }
+    .val { font-size: 10px; font-weight: 700; }
+    .dim { font-size: 9.5px; fill: #7c8da6; }
+  </style>
+
+  <!-- Outer dark frame -->
+  <rect x="0" y="0" width="1040" height="490" rx="12" fill="#0d1117"/>
+
+  <!-- Header -->
+  <text x="24" y="34" class="font h1">Held-Out Generalization Validation Across 3 Frontier Models (18 Unseen Runs)</text>
+  <text x="24" y="52" class="font sub">asset-foundry vs. raw Blender Python on unseen 4-prop set (keep_set) and 2 unseen rigged animations (guard_idle, overhead_slash) | dual cross-family judges.</text>
+
+  <!-- LEFT PANEL: 4-Prop Set (keep_set) -->
+  <rect x="20" y="68" width="492" height="404" rx="10" fill="#121826" stroke="#263147" stroke-width="1"/>
+  <text x="38" y="92" class="font h2">A. Held-Out 4-Prop Set (keep_set, 6 runs)</text>
+  <text x="38" y="108" class="font dim">Apples-to-apples Opus before/after + 3-model generalization | Judge rho = 0.87</text>
+
+  <!-- Opus before -> after callout box -->
+  <rect x="38" y="120" width="456" height="60" rx="7" fill="#132a1c" stroke="#3fb950" stroke-width="1"/>
+  <text x="52" y="139" class="font lbl" font-weight="700" fill="#3fb950">Opus Apples-to-Apples (Pre-Hillclimb af-diag-set -&gt; Post-Hillclimb)</text>
+  <text x="52" y="157" class="mono lbl">Cost: <tspan fill="#f85149">1.35x</tspan> -&gt; <tspan fill="#3fb950" font-weight="700">0.48x</tspan> ($0.86 vs $1.80)   Tokens: <tspan fill="#f85149">2.18x</tspan> -&gt; <tspan fill="#3fb950" font-weight="700">0.51x</tspan></text>
+  <text x="52" y="172" class="mono dim" fill="#b7e4c7">Wall time: 0.46x -&gt; 0.40x (3.2m vs 8.0m) | Limits: 4/4 closed (vs 0/4 raw baseline)</text>
+
+  <!-- Ratio chart: bars live in x=138..354 (120px per 1.0x -> 1.00x at x=258, 1.80x at x=354); right-aligned value column at x=492 -->
+  <text x="38" y="204" class="font lbl" font-weight="600">Efficiency Ratios vs. Raw Baseline (Below 1.00x = Foundry Wins)</text>
+  <rect x="38" y="212" width="10" height="8" rx="2" fill="#58a6ff"/>
+  <text x="52" y="220" class="font dim">Total tokens (f/b)</text>
+  <rect x="160" y="212" width="10" height="8" rx="2" fill="#3fb950"/>
+  <text x="174" y="220" class="font dim">Wall time (f/b)</text>
+  <line x1="258" y1="228" x2="258" y2="394" stroke="#93a4bf" stroke-opacity="0.65" stroke-width="1.5" stroke-dasharray="4,4"/>
+  <text x="258" y="223" text-anchor="middle" class="mono dim" fill="#c9d5e8">1.00x</text>
+
+  <!-- Opus row: 0.51x = 61px, 0.40x = 48px -->
+  <text x="38" y="250" class="font lbl" font-weight="700">Opus</text>
+  <text x="38" y="264" class="mono dim">4/4 vs 0/4 lim</text>
+  <text x="38" y="276" class="mono dim" fill="#e3b341">xQ -1.67 (3 looks)</text>
+  <rect x="138" y="238" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="238" width="61" height="13" rx="3" fill="#58a6ff"/>
+  <text x="492" y="249" text-anchor="end" class="mono val" fill="#58a6ff">0.51x tok (0.48x $)</text>
+  <rect x="138" y="255" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="255" width="48" height="13" rx="3" fill="#3fb950"/>
+  <text x="492" y="266" text-anchor="end" class="mono val" fill="#3fb950">0.40x wall (3.2m)</text>
+
+  <!-- Gemini Neon row: 0.74x = 89px, 0.89x = 107px -->
+  <text x="38" y="308" class="font lbl" font-weight="700">Gemini Neon</text>
+  <text x="38" y="322" class="mono dim">4/4 vs 4/4 lim</text>
+  <text x="38" y="334" class="mono dim" fill="#3fb950">xQ +0.00 (parity)</text>
+  <rect x="138" y="296" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="296" width="89" height="13" rx="3" fill="#58a6ff"/>
+  <text x="492" y="307" text-anchor="end" class="mono val" fill="#58a6ff">0.74x tok (0 errs)</text>
+  <rect x="138" y="313" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="313" width="107" height="13" rx="3" fill="#3fb950"/>
+  <text x="492" y="324" text-anchor="end" class="mono val" fill="#3fb950">0.89x wall (9.3m)</text>
+
+  <!-- Gemini Hydrogen row: 1.60x = 192px, 1.23x = 148px -->
+  <text x="38" y="366" class="font lbl" font-weight="700">Gemini Hydro</text>
+  <text x="38" y="380" class="mono dim">4/4 vs 3/4 lim</text>
+  <text x="38" y="392" class="mono dim" fill="#e3b341">xQ -0.33 (var.)</text>
+  <rect x="138" y="354" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="354" width="192" height="13" rx="3" fill="#f85149"/>
+  <text x="492" y="365" text-anchor="end" class="mono val" fill="#f85149">1.60x tok (3 errs)</text>
+  <rect x="138" y="371" width="216" height="13" rx="3" fill="#0d1117"/>
+  <rect x="138" y="371" width="148" height="13" rx="3" fill="#e3b341"/>
+  <text x="492" y="382" text-anchor="end" class="mono val" fill="#e3b341">1.23x wall (5.3m)</text>
+
+  <!-- Footer box -->
+  <rect x="38" y="410" width="456" height="48" rx="6" fill="#0d1117" stroke="#263147"/>
+  <text x="50" y="429" class="font lbl"><tspan font-weight="700" fill="#3fb950">Mesh Hygiene:</tspan> foundry passed <tspan font-weight="700" fill="#3fb950">12/12 props (100%)</tspan> vs. baseline <tspan fill="#f85149">7/12 (58%)</tspan>.</text>
+  <text x="50" y="446" class="font dim">Trade-off: Opus foundry rushed with 3 visual looks (simpler crate/pillar); Neon matched quality.</text>
+
+  <!-- RIGHT PANEL: Unseen Animations -->
+  <rect x="528" y="68" width="492" height="404" rx="10" fill="#121826" stroke="#263147" stroke-width="1"/>
+  <text x="546" y="92" class="font h2">B. Unseen Rigged Animations (12 runs)</text>
+  <text x="546" y="108" class="font dim">guard_idle + overhead_slash (excluded from dev loop) | 0 median tool errors on foundry</text>
+
+  <!-- Headline banner -->
+  <rect x="546" y="120" width="456" height="60" rx="7" fill="#142038" stroke="#58a6ff" stroke-width="1"/>
+  <text x="560" y="139" class="font lbl" font-weight="700" fill="#58a6ff">Consistent Moat Win Across All 3 Frontier Models</text>
+  <text x="560" y="157" class="mono lbl">Wall time: <tspan fill="#3fb950" font-weight="700">0.47x–0.70x</tspan>   Output tok: <tspan fill="#3fb950" font-weight="700">0.46x–0.57x</tspan></text>
+  <text x="560" y="172" class="mono dim" fill="#c9d5e8">x-Fam Q: +1.25 (Opus), +0.50 (Hydro), +0.00 (Neon) | Tool errs: 0 vs 2-4</text>
+
+  <!-- Ratio chart: bars live in x=646..846 (160px per 1.0x -> 1.00x at x=806); right-aligned values at x=1000 -->
+  <text x="546" y="204" class="font lbl" font-weight="600">Median Efficiency Ratios vs. Raw Baseline (Every Bar &lt; 1.00x)</text>
+  <rect x="546" y="212" width="10" height="8" rx="2" fill="#3fb950"/>
+  <text x="560" y="220" class="font dim">Wall time (f/b)</text>
+  <rect x="656" y="212" width="10" height="8" rx="2" fill="#b392f0"/>
+  <text x="670" y="220" class="font dim">Output tokens (f/b)</text>
+  <line x1="806" y1="228" x2="806" y2="394" stroke="#93a4bf" stroke-opacity="0.65" stroke-width="1.5" stroke-dasharray="4,4"/>
+  <text x="806" y="223" text-anchor="middle" class="mono dim" fill="#c9d5e8">1.00x</text>
+
+  <!-- Opus row: 0.70x = 112px, 0.46x = 74px -->
+  <text x="546" y="250" class="font lbl" font-weight="700">Opus</text>
+  <text x="546" y="264" class="mono dim" fill="#3fb950">0.73x USD cost</text>
+  <text x="546" y="276" class="mono dim" fill="#3fb950">xQ +1.25 (+0.92)</text>
+  <rect x="646" y="238" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="238" width="112" height="13" rx="3" fill="#3fb950"/>
+  <text x="1000" y="249" text-anchor="end" class="mono val" fill="#3fb950">0.70x wall (5.8m)</text>
+  <rect x="646" y="255" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="255" width="74" height="13" rx="3" fill="#b392f0"/>
+  <text x="1000" y="266" text-anchor="end" class="mono val" fill="#b392f0">0.46x out (0 errs)</text>
+
+  <!-- Gemini Neon row: 0.68x = 109px, 0.51x = 82px -->
+  <text x="546" y="308" class="font lbl" font-weight="700">Gemini Neon</text>
+  <text x="546" y="322" class="mono dim" fill="#58a6ff">0.77x total tok</text>
+  <text x="546" y="334" class="mono dim" fill="#3fb950">xQ +0.00 (-0.21)</text>
+  <rect x="646" y="296" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="296" width="109" height="13" rx="3" fill="#3fb950"/>
+  <text x="1000" y="307" text-anchor="end" class="mono val" fill="#3fb950">0.68x wall (6.7m)</text>
+  <rect x="646" y="313" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="313" width="82" height="13" rx="3" fill="#b392f0"/>
+  <text x="1000" y="324" text-anchor="end" class="mono val" fill="#b392f0">0.51x out (0 errs)</text>
+
+  <!-- Gemini Hydrogen row: 0.47x = 75px, 0.57x = 91px -->
+  <text x="546" y="366" class="font lbl" font-weight="700">Gemini Hydro</text>
+  <text x="546" y="380" class="mono dim" fill="#58a6ff">0.59x total tok</text>
+  <text x="546" y="392" class="mono dim" fill="#3fb950">xQ +0.50 (+0.62)</text>
+  <rect x="646" y="354" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="354" width="75" height="13" rx="3" fill="#3fb950"/>
+  <text x="1000" y="365" text-anchor="end" class="mono val" fill="#3fb950">0.47x wall (5.9m)</text>
+  <rect x="646" y="371" width="192" height="13" rx="3" fill="#0d1117"/>
+  <rect x="646" y="371" width="91" height="13" rx="3" fill="#b392f0"/>
+  <text x="1000" y="382" text-anchor="end" class="mono val" fill="#b392f0">0.57x out (0 errs)</text>
+
+  <!-- Footer caveat box -->
+  <rect x="546" y="410" width="456" height="48" rx="6" fill="#0d1117" stroke="#263147"/>
+  <text x="558" y="429" class="font lbl"><tspan font-weight="700" fill="#e3b341">Honest Caveats:</tspan> anim inter-judge rho = 0.02 (MAE 0.89); self-rendered refs;</text>
+  <text x="558" y="446" class="font dim">n = 1/cell; Opus spent 4.44M tok on overhead_slash (achieving top score 7.75).</text>
+</svg>
