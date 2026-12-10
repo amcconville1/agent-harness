@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 500" width="1040" height="500" role="img" aria-label="Asset-foundry hillclimb diminishing returns curve, harness governance funnel, and repo scope coverage">
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .h1 { font-size: 16px; font-weight: 700; fill: #e8eef9; }
+    .h2 { font-size: 13px; font-weight: 700; fill: #e8eef9; }
+    .sub { font-size: 11px; fill: #93a4bf; }
+    .tick { font-size: 10px; fill: #7c8da6; }
+    .lbl { font-size: 10.5px; fill: #c9d5e8; }
+    .val { font-size: 10.5px; font-weight: 700; }
+    .dim { font-size: 9.5px; fill: #7c8da6; }
+  </style>
+
+  <!-- Outer dark frame -->
+  <rect x="0" y="0" width="1040" height="500" rx="12" fill="#0d1117"/>
+
+  <!-- Header -->
+  <text x="24" y="34" class="font h1">Hillclimbing / RSI Loop on asset-foundry — Inflection at Loop 2, Diminishing Returns at Loops 3–4</text>
+  <text x="24" y="52" class="font sub">18 tickets merged through agent-harness (T-010..T-027, 261 -&gt; 411 unit tests) paired with a 3-suite dev micro-bench (revise, set, anim).</text>
+
+  <!-- LEFT MAIN PANEL: Diminishing Returns Curve -->
+  <rect x="20" y="68" width="632" height="414" rx="10" fill="#121826" stroke="#263147" stroke-width="1"/>
+  <text x="38" y="92" class="font h2">A. Efficiency Ratios Across Iterations (Lower Is Better; 1.00x = Raw Blender Baseline)</text>
+
+  <!-- Legend -->
+  <line x1="38" y1="110" x2="60" y2="110" stroke="#58a6ff" stroke-width="2.5"/>
+  <circle cx="49" cy="110" r="3.5" fill="#58a6ff"/>
+  <text x="68" y="114" class="font dim" fill="#c9d5e8">Input tokens ratio (f/b)</text>
+
+  <line x1="210" y1="110" x2="232" y2="110" stroke="#3fb950" stroke-width="2.5"/>
+  <circle cx="221" cy="110" r="3.5" fill="#3fb950"/>
+  <text x="240" y="114" class="font dim" fill="#c9d5e8">Total cost ratio (f/b)</text>
+
+  <line x1="372" y1="110" x2="394" y2="110" stroke="#93a4bf" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <text x="402" y="114" class="font dim" fill="#c9d5e8">1.00x parity line</text>
+
+  <!-- Plot box: x=80..626, y=130..390 (260px height mapping 0.40x -> 390, 2.30x -> 130; 136.84 px per 1.0x) -->
+  <rect x="80" y="130" width="546" height="260" rx="6" fill="#0d1117" stroke="#1e293b"/>
+
+  <!-- Phase highlight bands -->
+  <!-- X positions: Pre=118, L0=214, L1=310, L2=406, L3=502, L4=598 -->
+  <rect x="366" y="130" width="80" height="260" fill="#3fb950" fill-opacity="0.09"/>
+  <text x="406" y="145" text-anchor="middle" class="font dim" font-weight="700" fill="#3fb950">INFLECTION</text>
+  <text x="406" y="157" text-anchor="middle" class="font dim" fill="#3fb950">(~90% gains)</text>
+
+  <rect x="454" y="130" width="172" height="260" fill="#e3b341" fill-opacity="0.065"/>
+  <text x="540" y="145" text-anchor="middle" class="font dim" font-weight="700" fill="#e3b341">DIMINISHING RETURNS</text>
+  <text x="540" y="157" text-anchor="middle" class="font dim" fill="#e3b341">(Goodhart trap + n=1 noise)</text>
+
+  <!-- Horizontal gridlines: 2.0x=171, 1.5x=239, 1.0x=308, 0.5x=376 -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="80" y1="171" x2="626" y2="171"/>
+    <line x1="80" y1="239" x2="626" y2="239"/>
+    <line x1="80" y1="376" x2="626" y2="376"/>
+  </g>
+  <!-- 1.00x parity line -->
+  <line x1="80" y1="308" x2="626" y2="308" stroke="#93a4bf" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+  <!-- Y ticks -->
+  <text x="72" y="175" text-anchor="end" class="mono tick">2.0x</text>
+  <text x="72" y="243" text-anchor="end" class="mono tick">1.5x</text>
+  <text x="72" y="312" text-anchor="end" class="mono tick" fill="#c9d5e8">1.0x</text>
+  <text x="72" y="380" text-anchor="end" class="mono tick">0.5x</text>
+
+  <!-- Input Token Ratio polyline:
+       Pre: 2.02x (range 1.86-2.18) -> y=168
+       L0:  1.59x -> y=227
+       L1:  0.99x -> y=309
+       L2:  1.09x -> y=296
+       L3:  1.23x -> y=276
+       L4:  1.08x -> y=297 -->
+  <polyline points="118,168 214,227 310,309 406,296 502,276 598,297" fill="none" stroke="#58a6ff" stroke-width="2.5"/>
+
+  <!-- Total Cost Ratio polyline:
+       Pre: 1.39x (range 1.32-1.49) -> y=255
+       L0:  0.80x -> y=335
+       L1:  0.68x -> y=352
+       L2:  0.70x -> y=349
+       L3:  0.89x -> y=323
+       L4:  0.75x -> y=342 -->
+  <polyline points="118,255 214,335 310,352 406,349 502,323 598,342" fill="none" stroke="#3fb950" stroke-width="2.5"/>
+
+  <!-- Data dots & value labels: Input Tokens (blue) -->
+  <circle cx="118" cy="168" r="5" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="118" y="157" text-anchor="middle" class="mono val" fill="#58a6ff">1.86-2.18x</text>
+
+  <circle cx="214" cy="227" r="5" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="214" y="216" text-anchor="middle" class="mono val" fill="#58a6ff">1.59x</text>
+
+  <circle cx="310" cy="309" r="5" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="310" y="298" text-anchor="middle" class="mono val" fill="#58a6ff">0.99x</text>
+
+  <circle cx="406" cy="296" r="5.5" fill="#58a6ff" stroke="#e8eef9" stroke-width="1.5"/>
+  <text x="406" y="285" text-anchor="middle" class="mono val" fill="#58a6ff">1.09x</text>
+
+  <circle cx="502" cy="276" r="5" fill="#f85149" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="502" y="264" text-anchor="middle" class="mono val" fill="#f85149">1.23x</text>
+
+  <circle cx="598" cy="297" r="5" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="598" y="285" text-anchor="middle" class="mono val" fill="#58a6ff">1.08x</text>
+
+  <!-- Data dots & value labels: Total Cost (green) -->
+  <circle cx="118" cy="255" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="122" y="242" text-anchor="middle" class="mono val" fill="#3fb950">1.32-1.49x</text>
+
+  <circle cx="214" cy="335" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="214" y="352" text-anchor="middle" class="mono val" fill="#3fb950">0.80x</text>
+
+  <circle cx="310" cy="352" r="5" fill="#f85149" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="310" y="369" text-anchor="middle" class="mono val" fill="#f85149">0.68x*</text>
+
+  <circle cx="406" cy="349" r="5.5" fill="#3fb950" stroke="#e8eef9" stroke-width="1.5"/>
+  <text x="406" y="368" text-anchor="middle" class="mono val" fill="#3fb950">0.70x</text>
+
+  <circle cx="502" cy="323" r="5" fill="#e3b341" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="502" y="340" text-anchor="middle" class="mono val" fill="#e3b341">0.89x</text>
+
+  <circle cx="598" cy="342" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="1.5"/>
+  <text x="598" y="361" text-anchor="middle" class="mono val" fill="#3fb950">0.75x</text>
+
+  <!-- X-axis iteration labels -->
+  <text x="118" y="408" text-anchor="middle" class="mono tick">Pre-loop</text>
+  <text x="118" y="421" text-anchor="middle" class="font dim">af-diag (Opus)</text>
+
+  <text x="214" y="408" text-anchor="middle" class="mono tick">Loop 0</text>
+  <text x="214" y="421" text-anchor="middle" class="font dim">exp-000 base</text>
+
+  <text x="310" y="408" text-anchor="middle" class="mono tick">Loop 1</text>
+  <text x="310" y="421" text-anchor="middle" class="font dim" fill="#f85149">50% lim (rev)</text>
+
+  <text x="406" y="408" text-anchor="middle" class="mono tick" fill="#3fb950" font-weight="700">Loop 2</text>
+  <text x="406" y="421" text-anchor="middle" class="font dim" fill="#3fb950">100% lim KEEP</text>
+
+  <text x="502" y="408" text-anchor="middle" class="mono tick" fill="#e3b341">Loop 3</text>
+  <text x="502" y="421" text-anchor="middle" class="font dim" fill="#e3b341">rgb_l1 trap</text>
+
+  <text x="598" y="408" text-anchor="middle" class="mono tick">Loop 4</text>
+  <text x="598" y="421" text-anchor="middle" class="font dim">noise floor</text>
+
+  <text x="38" y="468" class="font dim">* Loop 1 (exp-001) hit 0.68x cost but failed mesh/rig limits (50%) and was gated; Loop 2 (exp-002) fixed all limits (100%) while locking in gains.</text>
+  <text x="38" y="448" class="font dim">  Dev quality delta (x-fam): Pre-loop -0.76/-0.29 -&gt; Loop 0 -0.01 -&gt; Loop 2 +0.00 (+0.41 all) -&gt; Loop 3 -0.16 -&gt; Loop 4 +0.00 (+0.17 all).</text>
+
+  <!-- RIGHT TOP PANEL: Harness Governance Funnel -->
+  <rect x="668" y="68" width="352" height="206" rx="10" fill="#121826" stroke="#263147" stroke-width="1"/>
+  <text x="684" y="92" class="font h2">B. agent-harness Governance (T-010..T-027)</text>
+  <text x="684" y="108" class="font dim">18 hillclimb tickets (27 total on repo), cross-family build/review</text>
+
+  <!-- Funnel bars -->
+  <rect x="684" y="122" width="320" height="24" rx="5" fill="#1a263d"/>
+  <rect x="684" y="122" width="302" height="24" rx="5" fill="#58a6ff" fill-opacity="0.28" stroke="#58a6ff"/>
+  <text x="694" y="138" class="font lbl"><tspan font-weight="700" fill="#58a6ff">17 / 18</tspan> tickets caught pre-build (42 defect rounds)</text>
+
+  <rect x="684" y="154" width="320" height="24" rx="5" fill="#1a263d"/>
+  <rect x="684" y="154" width="302" height="24" rx="5" fill="#3fb950" fill-opacity="0.24" stroke="#3fb950"/>
+  <text x="694" y="170" class="font lbl"><tspan font-weight="700" fill="#3fb950">17 / 18</tspan> passed code review on Round 1 (1 caught)</text>
+
+  <rect x="684" y="186" width="320" height="24" rx="5" fill="#1a263d"/>
+  <rect x="684" y="186" width="320" height="24" rx="5" fill="#b392f0" fill-opacity="0.22" stroke="#b392f0"/>
+  <text x="694" y="202" class="font lbl"><tspan font-weight="700" fill="#b392f0">2 / 2</tspan> protected-path edits paused for human OK</text>
+
+  <rect x="684" y="218" width="320" height="24" rx="5" fill="#1a263d"/>
+  <rect x="684" y="218" width="320" height="24" rx="5" fill="#3fb950" fill-opacity="0.32" stroke="#3fb950"/>
+  <text x="694" y="234" class="font lbl"><tspan font-weight="700" fill="#3fb950">18 / 18</tspan> merged cleanly (last 16: 0 build/infra fails)</text>
+
+  <text x="684" y="262" class="font dim">Inline Stage 6 eval (recipes-probe) ran on every merge (100% pass).</text>
+
+  <!-- RIGHT BOTTOM PANEL: Repo Scope Coverage -->
+  <rect x="668" y="286" width="352" height="196" rx="10" fill="#121826" stroke="#263147" stroke-width="1"/>
+  <text x="684" y="310" class="font h2">C. Repo Scope — Probed vs. Untouched</text>
+  <text x="684" y="326" class="font dim">46 Python modules in foundry/ (commits c071f91..7161ea8)</text>
+
+  <!-- Stacked bar: 46% touched (147px) vs 54% untouched (173px) of 320px -->
+  <rect x="684" y="340" width="147" height="28" rx="4" fill="#39d0d8"/>
+  <rect x="833" y="340" width="171" height="28" rx="4" fill="#263147"/>
+  <text x="757" y="358" text-anchor="middle" class="mono val" fill="#0d1117">21 / 46 (46%)</text>
+  <text x="918" y="358" text-anchor="middle" class="mono val" fill="#c9d5e8">25 / 46 (54%)</text>
+
+  <text x="684" y="388" class="font lbl"><tspan font-weight="700" fill="#39d0d8">Touched (probed):</tspan> core CLI/guide/diff/lineup (11/18),</text>
+  <text x="684" y="403" class="font dim">anim (4/6), blender_side jobs (4/8), primitives (1/4), rig (1/3)</text>
+
+  <text x="684" y="426" class="font lbl"><tspan font-weight="700" fill="#93a4bf">Untouched (0% probed):</tspan> review web UI, rounds/catalog,</text>
+  <text x="684" y="441" class="font dim">character assemble, weapon/organic/arch parts, texture bake</text>
+
+  <text x="684" y="468" class="font dim" fill="#e3b341">Lesson: an RSI loop only optimizes what its eval probes cover.</text>
+</svg>
